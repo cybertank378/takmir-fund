@@ -1,0 +1,295 @@
+# =============================================================================
+# MasjidFin / TakmirFund - Full Microservices Stack
+# =============================================================================
+# Terintegrasi dengan:
+#   - `saas-db-network` (External PostgreSQL + PgBouncer)
+#   - `saas-network`    (External Traefik + Cloudflared untuk api-gateway)
+#   - `docker-compose.dev.yml` (otomatis di-include via `include:`)
+# =============================================================================
+
+name: masjid-financial
+
+include:
+  - path: ./docker-compose.dev.yml
+
+x-common-env: &common-env
+  APP_ENV: ${APP_ENV:-development}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  NATS_URL: nats://masjidfin-nats:4222
+  REDIS_ADDR: masjidfin-redis:6379
+  REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+  TAKMIR_AUTH_API_URL: ${TAKMIR_AUTH_API_URL:-http://takmir-digital-app:4000}
+  TAKMIR_SESSION_COOKIE_NAME: ${TAKMIR_SESSION_COOKIE_NAME:-takmir_session}
+  TENANT_IAM_GRPC_ADDR: tenant-iam-api:2006
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-masjidfin-jaeger:4317}
+
+services:
+  api-gateway:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: api-gateway
+        CMD: api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-2000}:2000"
+    environment:
+      <<: *common-env
+      GATEWAY_HTTP_ADDR: ":2000"
+      GATEWAY_BASE_DOMAIN: ${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:3006,https://takmirdigital.ltmnukotatangerang.com}
+      TENANT_IAM_HTTP_URL: http://tenant-iam-api:2001
+      LEDGER_HTTP_URL: http://ledger-api:2002
+      DONATION_HTTP_URL: http://donation-api:2003
+      REPORTING_HTTP_URL: http://reporting-api:2004
+      AUDIT_HTTP_URL: http://audit-notif-api:2005
+    depends_on:
+      redis:
+        condition: service_healthy
+      tenant-iam-api:
+        condition: service_healthy
+      ledger-api:
+        condition: service_healthy
+      donation-api:
+        condition: service_healthy
+      reporting-api:
+        condition: service_healthy
+      audit-notif-api:
+        condition: service_healthy
+    networks:
+      - saas-db-network
+      - saas-network
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.docker.network=saas-network'
+      - 'traefik.http.routers.masjidfin-api.rule=Host(`api.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) || (HostRegexp(`^[a-z0-9-]+\\.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}$`) && !Host(`takmirdigital.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) && PathPrefix(`/api/v1/`))'
+      - 'traefik.http.routers.masjidfin-api.entrypoints=web'
+      - 'traefik.http.services.masjidfin-api.loadbalancer.server.port=2000'
+    healthcheck:
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2000/healthz" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  tenant-iam-api:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: tenant-iam-service
+        CMD: api
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      TENANT_IAM_HTTP_ADDR: ":2001"
+      TENANT_IAM_GRPC_ADDR: ":2006"
+      TENANT_IAM_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/tenant_iam_db?sslmode=disable
+    depends_on:
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    networks:
+      - saas-db-network
+    healthcheck:
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2001/healthz" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  tenant-iam-worker:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: tenant-iam-service
+        CMD: worker
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      TENANT_IAM_MIGRATE_URL: ${TENANT_IAM_WORKER_DB_URL:?Set TENANT_IAM_WORKER_DB_URL in .env}
+    depends_on:
+      nats:
+        condition: service_healthy
+    networks:
+      - saas-db-network
+
+  ledger-api:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: ledger-service
+        CMD: api
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      LEDGER_HTTP_ADDR: ":2002"
+      LEDGER_GRPC_ADDR: ":2007"
+      LEDGER_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/ledger_db?sslmode=disable
+    depends_on:
+      nats:
+        condition: service_healthy
+      tenant-iam-api:
+        condition: service_healthy
+    networks:
+      - saas-db-network
+    healthcheck:
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2002/healthz" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ledger-worker:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: ledger-service
+        CMD: worker
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      LEDGER_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/ledger_db?sslmode=disable
+      LEDGER_MIGRATE_URL: ${LEDGER_WORKER_DB_URL:?Set LEDGER_WORKER_DB_URL in .env}
+    depends_on:
+      nats:
+        condition: service_healthy
+    networks:
+      - saas-db-network
+
+  donation-api:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: donation-service
+        CMD: api
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      DONATION_HTTP_ADDR: ":2003"
+      DONATION_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/donation_db?sslmode=disable
+      XENDIT_CALLBACK_TOKEN: ${XENDIT_CALLBACK_TOKEN:-}
+      MIDTRANS_SERVER_KEY: ${MIDTRANS_SERVER_KEY:-}
+      MOCK_WEBHOOK_SECRET: ${MOCK_WEBHOOK_SECRET:-dev-mock-webhook-secret}
+    depends_on:
+      nats:
+        condition: service_healthy
+      tenant-iam-api:
+        condition: service_healthy
+    networks:
+      - saas-db-network
+    healthcheck:
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2003/healthz" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  donation-worker:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: donation-service
+        CMD: worker
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      DONATION_MIGRATE_URL: ${DONATION_WORKER_DB_URL:?Set DONATION_WORKER_DB_URL in .env}
+    depends_on:
+      nats:
+        condition: service_healthy
+    networks:
+      - saas-db-network
+
+  reporting-api:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: reporting-service
+        CMD: api
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      REPORTING_HTTP_ADDR: ":2004"
+      REPORTING_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/reporting_db?sslmode=disable
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - saas-db-network
+    healthcheck:
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2004/healthz" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  reporting-worker:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: reporting-service
+        CMD: worker
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      REPORTING_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/reporting_db?sslmode=disable
+    depends_on:
+      nats:
+        condition: service_healthy
+    networks:
+      - saas-db-network
+
+  audit-notif-api:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: audit-notif-service
+        CMD: api
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      AUDIT_HTTP_ADDR: ":2005"
+      AUDIT_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/audit_db?sslmode=disable
+    networks:
+      - saas-db-network
+    healthcheck:
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2005/healthz" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  audit-notif-worker:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.service
+      args:
+        SERVICE: audit-notif-service
+        CMD: worker
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      AUDIT_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/audit_db?sslmode=disable
+      WA_PROVIDER: ${WA_PROVIDER:-self_hosted}
+      WA_SELF_HOSTED_BASE_URL: ${WA_SELF_HOSTED_BASE_URL:-http://takmir-waha-gateway:4008}
+      WA_SELF_HOSTED_API_KEY: ${WA_SELF_HOSTED_API_KEY:-}
+      WA_SELF_HOSTED_SESSION: ${WA_SELF_HOSTED_SESSION:-default}
+      WA_DEFAULT_NOTIFY_PHONE: ${WA_DEFAULT_NOTIFY_PHONE:-}
+    depends_on:
+      nats:
+        condition: service_healthy
+    networks:
+      - saas-db-network
+
+networks:
+  saas-network:
+    name: saas-network
+    external: true
+  saas-db-network:
+    name: saas-db-network
+    external: true

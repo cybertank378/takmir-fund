@@ -1,0 +1,57 @@
+# =============================================================================
+# Ingress — Multi-Tenant Subdomain Routing (ltmnukotatangerang.com) + TLS
+# =============================================================================
+# Selaras dengan Traefik pada takmir-digital-app (Next.js :4000) & api-gateway (:2000):
+#   - takmirdigital.ltmnukotatangerang.com     -> takmir-digital-app:4000 (Next.js UI + /api/auth/*)
+#   - api.ltmnukotatangerang.com               -> api-gateway:2000 (all paths: /api/*, /swagger, /healthz)
+#   - *.ltmnukotatangerang.com/api/v1/*        -> api-gateway:2000 (SubdomainTenantMiddleware -> X-Tenant-ID)
+# =============================================================================
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: masjidfin-api-ingress
+  namespace: masjidfin
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - takmirdigital.ltmnukotatangerang.com
+        - api.ltmnukotatangerang.com
+        - "*.ltmnukotatangerang.com"
+      secretName: ltmnukotatangerang-wildcard-tls
+  rules:
+    - host: takmirdigital.ltmnukotatangerang.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: takmir-digital-app
+                port:
+                  number: 4000
+    - host: api.ltmnukotatangerang.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port:
+                  number: 2000
+    - host: "*.ltmnukotatangerang.com"
+      http:
+        paths:
+          - path: /api/v1
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port:
+                  number: 2000

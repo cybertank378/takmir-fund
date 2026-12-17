@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS outbox_events;
+DROP TABLE IF EXISTS fiscal_periods;
+DROP TABLE IF EXISTS journal_lines;
+DROP TABLE IF EXISTS journal_entries;
+DROP TABLE IF EXISTS accounts;
+DROP TABLE IF EXISTS funds;
+DROP FUNCTION IF EXISTS enforce_balanced_journal();
+DROP FUNCTION IF EXISTS prevent_posted_journal_line_mutation();
+DROP FUNCTION IF EXISTS prevent_posted_journal_mutation();

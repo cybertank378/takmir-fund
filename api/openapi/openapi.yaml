@@ -1,0 +1,673 @@
+openapi: 3.1.0
+info:
+  title: MasjidFin / TakmirFund Backend API
+  version: 1.0.0
+  description: |
+    SaaS Multi-Tenant Manajemen Keuangan Masjid & Musholla berbasis standar ISAK 35
+    dan Double-Entry Accounting. Seluruh nominal Rupiah menggunakan integer (`int64`).
+    Autentikasi pengguna didelegasikan 100% ke TakmirDigital Auth API (`takmir_session` HttpOnly cookie).
+
+servers:
+  - url: https://api.ltmnukotatangerang.com
+    description: Production API Gateway (Cloudflare Tunnel + Traefik)
+  - url: /
+    description: Current Host (Same-Origin)
+  - url: http://localhost:2000
+    description: Local API Gateway (Port 2000)
+
+components:
+  securitySchemes:
+    TakmirSessionCookie:
+      type: apiKey
+      in: cookie
+      name: takmir_session
+      description: HttpOnly JWT cookie yang diterbitkan oleh TakmirDigital `/api/auth/login`.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Kunci idempotensi wajib untuk setiap mutasi transaksi keuangan dan donasi.
+    TenantSlugPath:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Subdomain/slug masjid.
+
+  schemas:
+    EnvelopeSuccess:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+        meta:
+          type: object
+          properties:
+            request_id:
+              type: string
+
+    EnvelopeError:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: false
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: array
+              items: {}
+        meta:
+          type: object
+          properties:
+            request_id:
+              type: string
+
+    LoginRequest:
+      type: object
+      required: [identifier, password]
+      properties:
+        identifier:
+          type: string
+          description: Username atau email pengurus (case-insensitive)
+          example: pengurus@masjid.id
+        password:
+          type: string
+          format: password
+          example: Password123!
+
+    VerifyEmailRequest:
+      type: object
+      required: [email, otp]
+      properties:
+        email:
+          type: string
+          format: email
+          example: pengurus@masjid.id
+        otp:
+          type: string
+          description: Kode OTP 6 digit dari email
+          example: "123456"
+
+    ActivateTenantRequest:
+      type: object
+      required: [slug]
+      properties:
+        slug:
+          type: string
+          example: masjid-al-ikhlas
+        timezone:
+          type: string
+          default: Asia/Jakarta
+        approval_threshold:
+          type: integer
+          format: int64
+          default: 1000000
+        public_transparency_enabled:
+          type: boolean
+          default: true
+
+    RecordIncomeRequest:
+      type: object
+      required: [fund_id, cash_account_id, revenue_account_id, amount, description]
+      properties:
+        transaction_date:
+          type: string
+          format: date
+        fund_id:
+          type: string
+          format: uuid
+        cash_account_id:
+          type: string
+          format: uuid
+        revenue_account_id:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          example: 3450000
+        description:
+          type: string
+          example: Infaq Kotak Amal Sholat Jumat
+        receipt_url:
+          type: string
+          format: uri
+
+    RecordExpenseRequest:
+      type: object
+      required: [fund_id, expense_account_id, cash_account_id, amount, description]
+      properties:
+        transaction_date:
+          type: string
+          format: date
+        fund_id:
+          type: string
+          format: uuid
+        expense_account_id:
+          type: string
+          format: uuid
+        cash_account_id:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+        description:
+          type: string
+        receipt_url:
+          type: string
+          format: uri
+
+    RecordTransferRequest:
+      type: object
+      required: [fund_id, from_account_id, to_account_id, amount, description]
+      properties:
+        transaction_date:
+          type: string
+          format: date
+        fund_id:
+          type: string
+          format: uuid
+        from_account_id:
+          type: string
+          format: uuid
+        to_account_id:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+        description:
+          type: string
+
+    CreateCampaignRequest:
+      type: object
+      required: [fund_id, title, slug]
+      properties:
+        fund_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        slug:
+          type: string
+        target_amount:
+          type: integer
+          format: int64
+          minimum: 0
+
+    InitiateDonationRequest:
+      type: object
+      required: [amount]
+      properties:
+        campaign_id:
+          type: string
+          format: uuid
+        fund_id:
+          type: string
+          format: uuid
+        donor_name:
+          type: string
+          default: Hamba Allah
+        donor_phone:
+          type: string
+        is_anonymous:
+          type: boolean
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+        payment_method:
+          type: string
+          example: QRIS
+        provider:
+          type: string
+          enum: [XENDIT, MIDTRANS, MOCK]
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Healthcheck API Gateway
+      responses:
+        "200":
+          description: Healthy
+
+  /api/auth/login:
+    post:
+      tags: [TakmirDigital Auth Proxy]
+      summary: Proxy login ke TakmirDigital Auth API (sets HttpOnly cookie `takmir_session`)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Login berhasil (set cookie `takmir_session`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      user:
+                        type: object
+                        properties:
+                          id: { type: string, format: uuid }
+                          name: { type: string, example: "Pengurus Masjid" }
+                          email: { type: string, example: "pengurus@masjid.id" }
+                          role: { type: string, example: "PENGURUS_MASJID" }
+                          mosqueId: { type: string, format: uuid }
+        "401":
+          description: Kredensial tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+        "429":
+          description: Rate limit terlampaui (10 req/menit per IP)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+        "502":
+          description: Layanan upstream TakmirDigital tidak dapat dihubungi
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+
+  /api/auth/verify-email:
+    post:
+      tags: [TakmirDigital Auth Proxy]
+      summary: Verifikasi email akun pengurus menggunakan kode OTP 6 digit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyEmailRequest"
+      responses:
+        "200":
+          description: Email berhasil diverifikasi
+
+  /api/auth/logout:
+    post:
+      tags: [TakmirDigital Auth Proxy]
+      summary: Logout sesi aktif & hapus cookie `takmir_session`
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Logout berhasil
+
+  /api/auth/me:
+    get:
+      tags: [TakmirDigital Auth Proxy]
+      summary: Proxy profil sesi aktif dari TakmirDigital Auth API
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Sesi valid
+
+  /api/v1/tenants/activate:
+    post:
+      tags: [Tenant Config & Finance RBAC]
+      summary: Aktivasi modul keuangan masjid & trigger auto-seed COA ISAK 35
+      security:
+        - TakmirSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateTenantRequest"
+      responses:
+        "201":
+          description: Modul keuangan aktif
+
+  /api/v1/tenants/me:
+    get:
+      tags: [Tenant Config & Finance RBAC]
+      summary: Ambil konfigurasi keuangan masjid aktif
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Konfigurasi tenant
+
+  /api/v1/tenants/me/config:
+    patch:
+      tags: [Tenant Config & Finance RBAC]
+      summary: Perbarui konfigurasi (`approval_threshold`, `public_transparency_enabled`) — OWNER only
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Diperbarui
+
+  /api/v1/tenants/members:
+    get:
+      tags: [Tenant Config & Finance RBAC]
+      summary: Daftar peran finansial pengurus (`OWNER`, `TREASURER`, `AUDITOR`, `STAFF`)
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Daftar anggota
+    post:
+      tags: [Tenant Config & Finance RBAC]
+      summary: Tetapkan/ubah peran finansial user — OWNER only
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Tersimpan
+
+  /api/v1/ledger/funds:
+    get:
+      tags: [Ledger ISAK 35]
+      summary: Daftar Dana ISAK 35 (Unrestricted & Restricted)
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Daftar dana
+
+  /api/v1/ledger/accounts:
+    get:
+      tags: [Ledger ISAK 35]
+      summary: Daftar Chart of Accounts (COA)
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Daftar akun
+
+  /api/v1/ledger/journals:
+    get:
+      tags: [Ledger ISAK 35]
+      summary: Daftar jurnal transaksi
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Daftar jurnal
+
+  /api/v1/ledger/transactions/income:
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Catat pemasukan (auto double-entry POSTED)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordIncomeRequest"
+      responses:
+        "201":
+          description: Jurnal pemasukan tercatat
+
+  /api/v1/ledger/transactions/expense:
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Catat pengeluaran (cek saldo dana terikat & `approval_threshold`)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordExpenseRequest"
+      responses:
+        "201":
+          description: Jurnal pengeluaran tercatat (`POSTED` atau `PENDING_APPROVAL`)
+
+  /api/v1/ledger/transactions/transfer:
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Mutasi antar Kas/Bank dalam dana yang sama
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordTransferRequest"
+      responses:
+        "201":
+          description: Jurnal transfer tercatat
+
+  /api/v1/ledger/journals/{id}/approve:
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Setujui pengeluaran `PENDING_APPROVAL` — OWNER only
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Jurnal disetujui (`POSTED`)
+
+  /api/v1/ledger/journals/{id}/reverse:
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Buat Jurnal Pembalik (Reversal Entry) untuk jurnal `POSTED`
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Jurnal pembalik tercatat
+
+  /api/v1/ledger/periods/close:
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Tutup buku bulanan — OWNER only
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Periode buku ditutup
+
+  /api/v1/donations/campaigns:
+    get:
+      tags: [Donations]
+      summary: Daftar seluruh kampanye donasi masjid
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Daftar kampanye
+    post:
+      tags: [Donations]
+      summary: Buat kampanye donasi baru (OWNER/TREASURER)
+      security:
+        - TakmirSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCampaignRequest"
+      responses:
+        "201":
+          description: Kampanye dibuat
+
+  /api/v1/public/{slug}/campaigns:
+    get:
+      tags: [Public Transparency & Donations]
+      summary: Daftar kampanye donasi aktif (publik, tanpa login)
+      parameters:
+        - $ref: "#/components/parameters/TenantSlugPath"
+      responses:
+        "200":
+          description: Daftar kampanye aktif
+
+  /api/v1/public/{slug}/donations:
+    post:
+      tags: [Public Transparency & Donations]
+      summary: Inisiasi donasi digital QRIS/VA (publik, tanpa login)
+      parameters:
+        - $ref: "#/components/parameters/TenantSlugPath"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InitiateDonationRequest"
+      responses:
+        "201":
+          description: Invoice pembayaran dibuat
+
+  /api/v1/webhooks/payments/{provider}:
+    post:
+      tags: [Donations]
+      summary: Webhook receiver Payment Gateway (`xendit`, `midtrans`, `mock`)
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [xendit, midtrans, mock]
+      responses:
+        "200":
+          description: Webhook diproses secara idempotent
+
+  /api/v1/reports/weekly-friday:
+    get:
+      tags: [Reporting ISAK 35]
+      summary: Laporan Kas Mingguan Jumat (JSON / Excel `.xlsx` / PDF)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: start_date
+          in: query
+          schema: { type: string, format: date }
+        - name: end_date
+          in: query
+          schema: { type: string, format: date }
+        - name: format
+          in: query
+          schema: { type: string, enum: [json, xlsx, pdf] }
+      responses:
+        "200":
+          description: Laporan Jumat
+
+  /api/v1/reports/isak35/financial-position:
+    get:
+      tags: [Reporting ISAK 35]
+      summary: Laporan Posisi Keuangan (Neraca ISAK 35)
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Neraca ISAK 35
+
+  /api/v1/reports/isak35/comprehensive-income:
+    get:
+      tags: [Reporting ISAK 35]
+      summary: Laporan Penghasilan Komprehensif / Aktivitas (ISAK 35)
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Laporan Aktivitas ISAK 35
+
+  /api/v1/reports/ramadan-daily:
+    get:
+      tags: [Reporting ISAK 35]
+      summary: Laporan Kas Harian Bulan Ramadan (int64 Rupiah)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: date
+          in: query
+          description: Tanggal Masehi (YYYY-MM-DD, default hari ini)
+          schema: { type: string, format: date }
+        - name: hijri_offset
+          in: query
+          description: Penyesuaian tanggal Hijriah (-2..+2 hari sesuai Sidang Isbat)
+          schema: { type: integer, minimum: -2, maximum: 2, default: 0 }
+      responses:
+        "200":
+          description: Laporan keuangan harian Ramadan
+
+  /api/v1/public/{slug}/tv-summary:
+    get:
+      tags: [Public Transparency & Donations]
+      summary: Data real-time Layar TV Masjid untuk Next.js UI (Saldo + Laporan Mingguan Jumat + Laporan Harian Ramadan + Tanggal & Bulan Islami + 5 Waktu Sholat sesuai Lat/Lng TakmirDigital)
+      parameters:
+        - $ref: "#/components/parameters/TenantSlugPath"
+        - name: date
+          in: query
+          description: Opsional preview tanggal tertentu (YYYY-MM-DD, bypass cache Redis)
+          schema: { type: string, format: date }
+        - name: hijri_offset
+          in: query
+          description: Penyesuaian kalender Hijriah (-2..+2 hari)
+          schema: { type: integer, minimum: -2, maximum: 2, default: 0 }
+      responses:
+        "200":
+          description: Payload TV Display lengkap (hijri_date, prayer_times Kemenag RI berdasarkan lat/lng /api/mosques/*, weekly_friday_report, ramadan_daily_report otomatis saat Ramadan, funds)
+
+  /api/v1/audit/logs:
+    get:
+      tags: [Audit Trail]
+      summary: Daftar immutable audit trail aktivitas keuangan masjid
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Daftar audit logs

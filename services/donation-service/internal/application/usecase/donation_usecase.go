@@ -1,0 +1,270 @@
+package usecase
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/masjidfin/backend/pkg/tenantctx"
+	"github.com/masjidfin/backend/services/donation-service/internal/adapter/outbound/payment"
+	"github.com/masjidfin/backend/services/donation-service/internal/application/port"
+	"github.com/masjidfin/backend/services/donation-service/internal/domain"
+	"github.com/masjidfin/backend/services/donation-service/internal/domain/entity"
+)
+
+// EventDonationPaid is published via Outbox and consumed by ledger-service for automatic journaling.
+const EventDonationPaid = "masjidfin.donation.paid"
+
+type CreateCampaignInput struct {
+	FundID       uuid.UUID
+	Title        string
+	Slug         string
+	TargetAmount int64
+	StartAt      *time.Time
+	EndAt        *time.Time
+}
+
+type InitiateDonationInput struct {
+	TenantSlug     string
+	IdempotencyKey string
+	CampaignID     *uuid.UUID
+	FundID         *uuid.UUID
+	DonorName      string
+	DonorPhone     *string
+	IsAnonymous    bool
+	Amount         int64
+	PaymentMethod  string
+	Provider       entity.PaymentProviderName
+}
+
+// DonationUseCase orchestrates campaign management, public donation initiation, and payment webhooks.
+type DonationUseCase struct {
+	repo            port.DonationRepository
+	tenantClient    port.TenantClient
+	providers       map[entity.PaymentProviderName]payment.Provider
+	defaultProvider entity.PaymentProviderName
+}
+
+func NewDonationUseCase(
+	repo port.DonationRepository,
+	tenantClient port.TenantClient,
+	providers map[entity.PaymentProviderName]payment.Provider,
+	defaultProvider entity.PaymentProviderName,
+) *DonationUseCase {
+	return &DonationUseCase{
+		repo:            repo,
+		tenantClient:    tenantClient,
+		providers:       providers,
+		defaultProvider: defaultProvider,
+	}
+}
+
+func (uc *DonationUseCase) CreateCampaign(ctx context.Context, in CreateCampaignInput) (*entity.Campaign, error) {
+	tenantID, err := uc.requireWriterRole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if in.FundID == uuid.Nil {
+		return nil, domain.ErrCampaignNotFound
+	}
+	slug, err := entity.NormalizeSlug(in.Slug)
+	if err != nil {
+		return nil, err
+	}
+	if in.TargetAmount < 0 {
+		return nil, domain.ErrInvalidAmount
+	}
+
+	startAt := time.Now().UTC()
+	if in.StartAt != nil && !in.StartAt.IsZero() {
+		startAt = in.StartAt.UTC()
+	}
+
+	return uc.repo.CreateCampaign(ctx, entity.Campaign{
+		ID:           uuid.Must(uuid.NewV7()),
+		TenantID:     tenantID,
+		FundID:       in.FundID,
+		Title:        strings.TrimSpace(in.Title),
+		Slug:         slug,
+		TargetAmount: in.TargetAmount,
+		StartAt:      startAt,
+		EndAt:        in.EndAt,
+		Status:       entity.CampaignActive,
+	})
+}
+
+func (uc *DonationUseCase) ListCampaigns(ctx context.Context) ([]entity.Campaign, error) {
+	if _, ok := tenantctx.TenantID(ctx); !ok {
+		return nil, domain.ErrMissingTenantID
+	}
+	return uc.repo.ListCampaigns(ctx, false)
+}
+
+func (uc *DonationUseCase) ListPublicCampaigns(ctx context.Context, tenantSlug string) ([]entity.Campaign, error) {
+	tenantID, err := uc.resolveActiveTenantID(ctx, tenantSlug)
+	if err != nil {
+		return nil, err
+	}
+	return uc.repo.ListCampaigns(tenantctx.WithTenantID(ctx, tenantID), true)
+}
+
+func (uc *DonationUseCase) InitiatePublicDonation(ctx context.Context, in InitiateDonationInput) (*entity.Donation, error) {
+	if strings.TrimSpace(in.IdempotencyKey) == "" {
+		return nil, domain.ErrMissingIdempotency
+	}
+	if in.Amount <= 0 {
+		return nil, domain.ErrInvalidAmount
+	}
+
+	tenantID, err := uc.resolveActiveTenantID(ctx, in.TenantSlug)
+	if err != nil {
+		return nil, err
+	}
+	scopedCtx := tenantctx.WithTenantID(ctx, tenantID)
+
+	var fundID uuid.UUID
+	if in.CampaignID != nil && *in.CampaignID != uuid.Nil {
+		camp, err := uc.repo.GetCampaign(scopedCtx, *in.CampaignID)
+		if err != nil {
+			return nil, err
+		}
+		if camp.Status != entity.CampaignActive {
+			return nil, domain.ErrCampaignInactive
+		}
+		fundID = camp.FundID
+	} else if in.FundID != nil && *in.FundID != uuid.Nil {
+		fundID = *in.FundID
+	} else {
+		return nil, domain.ErrCampaignNotFound
+	}
+
+	providerName := in.Provider
+	if providerName == "" {
+		providerName = uc.defaultProvider
+	}
+	provider, ok := uc.providers[providerName]
+	if !ok {
+		return nil, domain.ErrUnsupportedProvider
+	}
+
+	donorName := strings.TrimSpace(in.DonorName)
+	if in.IsAnonymous || donorName == "" {
+		donorName = "Hamba Allah"
+	}
+	payMethod := strings.ToUpper(strings.TrimSpace(in.PaymentMethod))
+	if payMethod == "" {
+		payMethod = "QRIS"
+	}
+
+	donationID := uuid.Must(uuid.NewV7())
+	externalID := entity.FormatExternalID(tenantID, donationID)
+
+	inv, err := provider.CreateInvoice(ctx, payment.CreateInvoiceRequest{
+		ExternalID:    externalID,
+		Amount:        in.Amount,
+		DonorName:     donorName,
+		PaymentMethod: payMethod,
+		Description:   fmt.Sprintf("Donasi Masjid (%s)", in.TenantSlug),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create PG invoice: %w", err)
+	}
+
+	return uc.repo.CreateDonation(scopedCtx, entity.Donation{
+		ID:              donationID,
+		TenantID:        tenantID,
+		CampaignID:      in.CampaignID,
+		FundID:          fundID,
+		ExternalID:      externalID,
+		IdempotencyKey:  in.IdempotencyKey,
+		DonorName:       donorName,
+		DonorPhone:      in.DonorPhone,
+		IsAnonymous:     in.IsAnonymous,
+		Amount:          in.Amount,
+		AdminFee:        inv.AdminFee,
+		PaymentMethod:   payMethod,
+		PaymentProvider: providerName,
+		PaymentURL:      inv.PaymentURL,
+		Status:          entity.DonationPending,
+		ExpiresAt:       time.Now().UTC().Add(24 * time.Hour),
+	})
+}
+
+func (uc *DonationUseCase) HandlePaymentWebhook(
+	ctx context.Context,
+	providerName entity.PaymentProviderName,
+	headers http.Header,
+	body []byte,
+) (port.ProcessWebhookResult, error) {
+	provider, ok := uc.providers[providerName]
+	if !ok {
+		return port.ProcessWebhookResult{}, domain.ErrUnsupportedProvider
+	}
+
+	ev, err := provider.VerifyAndParseWebhook(headers, body)
+	if err != nil {
+		return port.ProcessWebhookResult{}, err
+	}
+
+	tenantID, _, err := entity.ParseExternalID(ev.ExternalID)
+	if err != nil {
+		return port.ProcessWebhookResult{}, err
+	}
+
+	scopedCtx := tenantctx.WithTenantID(ctx, tenantID)
+	return uc.repo.ProcessPaymentWebhook(scopedCtx, port.ProcessWebhookParams{
+		Provider:        providerName,
+		EventID:         ev.EventID,
+		ExternalID:      ev.ExternalID,
+		Status:          ev.Status,
+		AdminFee:        ev.AdminFee,
+		RawPayload:      ev.RawPayload,
+		OutboxEventType: EventDonationPaid,
+	})
+}
+
+func (uc *DonationUseCase) resolveActiveTenantID(ctx context.Context, slug string) (uuid.UUID, error) {
+	if tid, ok := tenantctx.TenantID(ctx); ok && uc.tenantClient == nil {
+		return tid, nil
+	}
+	if uc.tenantClient == nil {
+		return uuid.Nil, domain.ErrTenantNotFound
+	}
+	t, err := uc.tenantClient.GetTenantBySlug(ctx, slug)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if strings.ToUpper(t.Status) != "ACTIVE" {
+		return uuid.Nil, domain.ErrTenantSuspended
+	}
+	return t.TenantID, nil
+}
+
+func (uc *DonationUseCase) requireWriterRole(ctx context.Context) (uuid.UUID, error) {
+	tenantID, ok := tenantctx.TenantID(ctx)
+	if !ok {
+		return uuid.Nil, domain.ErrMissingTenantID
+	}
+	userID, ok := tenantctx.UserID(ctx)
+	if !ok {
+		return uuid.Nil, domain.ErrMissingUserID
+	}
+	if role, ok := tenantctx.Role(ctx); ok && role == tenantctx.RoleSuperAdmin {
+		return tenantID, nil
+	}
+	if uc.tenantClient == nil {
+		return tenantID, nil
+	}
+	m, err := uc.tenantClient.VerifyMembership(ctx, tenantID, userID)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("verify membership: %w", err)
+	}
+	if !m.IsMember || !m.IsActive || (m.FinanceRole != "OWNER" && m.FinanceRole != "TREASURER") {
+		return uuid.Nil, domain.ErrForbiddenRole
+	}
+	return tenantID, nil
+}

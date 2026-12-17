@@ -1,0 +1,87 @@
+# =============================================================================
+# MasjidFin / TakmirFund - Local Development Infrastructure
+# =============================================================================
+# PostgreSQL 16 (`saas-postgres`) & PgBouncer (`saas-pgbouncer` on 127.0.0.1:6432)
+# dijalankan secara eksternal di network `saas-db-network`.
+# =============================================================================
+
+name: masjid-financial
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6380}:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      saas-db-network:
+        aliases:
+          - masjidfin-redis
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  nats:
+    image: nats:2.10-alpine
+    restart: unless-stopped
+    command: [ "-js", "-m", "8222", "-sd", "/data" ]
+    ports:
+      - "127.0.0.1:${NATS_PORT:-4222}:4222"
+      - "127.0.0.1:${NATS_MONITOR_PORT:-2010}:8222"
+    volumes:
+      - nats_data:/data
+    networks:
+      saas-db-network:
+        aliases:
+          - masjidfin-nats
+    healthcheck:
+      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:8222/healthz" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:${JAEGER_UI_PORT:-2009}:16686"
+      - "127.0.0.1:${OTLP_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${OTLP_HTTP_PORT:-4318}:4318"
+    networks:
+      saas-db-network:
+        aliases:
+          - masjidfin-jaeger
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-2008}:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      saas-db-network:
+        aliases:
+          - masjidfin-prometheus
+
+volumes:
+  redis_data:
+  nats_data:
+  prometheus_data:
+
+networks:
+  saas-db-network:
+    name: saas-db-network
+    external: true

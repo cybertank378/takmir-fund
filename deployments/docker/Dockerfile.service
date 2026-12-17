@@ -1,0 +1,58 @@
+# syntax=docker/dockerfile:1.7
+# =============================================================================
+# MasjidFin / TakmirFund - Production Multi-Stage Dockerfile (Distroless Non-Root)
+# =============================================================================
+# Reusable across all 6 Go services (`api` & `worker` binaries).
+# Example:
+#   docker build -f deployments/docker/Dockerfile.service \
+#     --build-arg SERVICE=ledger-service --build-arg CMD=api \
+#     -t masjidfin/ledger-service-api:latest .
+# =============================================================================
+
+FROM golang:1.26-alpine AS builder
+
+ARG SERVICE
+ARG CMD=api
+
+RUN apk add --no-cache git ca-certificates tzdata
+
+WORKDIR /src
+
+# 1. Copy Go workspace & module manifests first for optimal layer caching
+COPY go.work ./
+COPY pkg/go.mod pkg/go.sum ./pkg/
+COPY services/api-gateway/go.mod services/api-gateway/go.sum ./services/api-gateway/
+COPY services/tenant-iam-service/go.mod services/tenant-iam-service/go.sum ./services/tenant-iam-service/
+COPY services/ledger-service/go.mod services/ledger-service/go.sum ./services/ledger-service/
+COPY services/donation-service/go.mod services/donation-service/go.sum ./services/donation-service/
+COPY services/reporting-service/go.mod services/reporting-service/go.sum ./services/reporting-service/
+COPY services/audit-notif-service/go.mod services/audit-notif-service/go.sum ./services/audit-notif-service/
+COPY tests/security/go.mod tests/security/go.sum ./tests/security/
+
+# 2. Download module dependencies into shared BuildKit cache
+RUN --mount=type=cache,target=/go/pkg/mod \
+    cd /src/pkg && go mod download && \
+    cd /src/services/${SERVICE} && go mod download
+
+# 3. Copy source and build static binary (CGO_ENABLED=0)
+COPY pkg ./pkg
+COPY services/${SERVICE} ./services/${SERVICE}
+COPY api/openapi/openapi.yaml /out/openapi.yaml
+
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+    -o /out/service ./services/${SERVICE}/cmd/${CMD}
+
+# -----------------------------------------------------------------------------
+# Final minimal distroless non-root runtime image (UID 65532)
+# -----------------------------------------------------------------------------
+FROM gcr.io/distroless/static-debian12:nonroot
+
+WORKDIR /app
+COPY --from=builder /usr/share/zoneinfo /usr/share/zoneinfo
+COPY --from=builder /out/service /app/service
+COPY --from=builder /out/openapi.yaml /app/openapi.yaml
+
+USER nonroot:nonroot
+ENTRYPOINT ["/app/service"]

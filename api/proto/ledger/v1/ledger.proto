@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package ledger.v1;
+
+option go_package = "github.com/masjidfin/backend/api/proto/ledger/v1;ledgerv1";
+
+// LedgerService provides internal synchronous read access to fund summaries.
+service LedgerService {
+  rpc GetFundSummary(GetFundSummaryRequest) returns (GetFundSummaryResponse);
+}
+
+message GetFundSummaryRequest {
+  string tenant_id = 1;
+  string as_of_date = 2; // optional YYYY-MM-DD
+}
+
+message FundSummaryItem {
+  string fund_id = 1;
+  string code = 2;
+  string name = 3;
+  string restriction_type = 4; // UNRESTRICTED, RESTRICTED
+  int64 total_inflow = 5;
+  int64 total_outflow = 6;
+  int64 balance = 7;
+}
+
+message GetFundSummaryResponse {
+  repeated FundSummaryItem funds = 1;
+}

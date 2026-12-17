@@ -1,0 +1,16 @@
+# =============================================================================
+# MasjidFin / TakmirFund — Unified Docker Compose Entrypoint (Root)
+# =============================================================================
+# Jalankan seluruh 15 container (Redis, NATS, Prometheus, Jaeger + 6 API + 5 Worker)
+# sekaligus dari root repositori dengan project name eksplisit `takmir-fund`:
+#   docker compose -f docker-compose.yml -p takmir-fund up -d --build
+#   docker compose -f docker-compose.yml -p takmir-fund up -d --force-recreate api-gateway
+#   docker compose -f docker-compose.yml -p takmir-fund ps
+#   docker compose -f docker-compose.yml -p takmir-fund down
+# =============================================================================
+
+name: takmir-fund
+
+include:
+  - deployments/docker-compose.dev.yml
+  - deployments/docker-compose.services.yml

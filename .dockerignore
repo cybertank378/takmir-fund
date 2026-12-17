@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+bin/
+docs/
+*.exe
+*.out
+coverage.txt
+.vscode/
+.idea/

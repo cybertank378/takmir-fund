@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package tenant.v1;
+
+option go_package = "github.com/masjidfin/backend/api/proto/tenant/v1;tenantv1";
+
+// TenantService provides internal synchronous lookup for ledger-service and donation-service.
+service TenantService {
+  rpc GetTenantConfig(GetTenantConfigRequest) returns (TenantConfigResponse);
+  rpc GetTenantBySlug(GetTenantBySlugRequest) returns (TenantConfigResponse);
+  rpc VerifyMembership(VerifyMembershipRequest) returns (VerifyMembershipResponse);
+}
+
+message GetTenantConfigRequest {
+  string tenant_id = 1;
+}
+
+message GetTenantBySlugRequest {
+  string slug = 1;
+}
+
+message TenantConfigResponse {
+  string tenant_id = 1;
+  string slug = 2;
+  string timezone = 3;
+  int64 approval_threshold = 4; // Rupiah integer (int64)
+  bool public_transparency_enabled = 5;
+  string status = 6; // ACTIVE, SUSPENDED
+  string payment_gateway_config_json = 7;
+}
+
+message VerifyMembershipRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+}
+
+message VerifyMembershipResponse {
+  bool is_member = 1;
+  bool is_active = 2;
+  string finance_role = 3; // OWNER, TREASURER, AUDITOR, STAFF
+}

@@ -1,0 +1,34 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: "masjidfin-api-gateway"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api-gateway:2000", "host.docker.internal:2000"]
+
+  - job_name: "masjidfin-tenant-iam"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["tenant-iam-api:2001", "host.docker.internal:2001"]
+
+  - job_name: "masjidfin-ledger"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["ledger-api:2002", "host.docker.internal:2002"]
+
+  - job_name: "masjidfin-donation"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["donation-api:2003", "host.docker.internal:2003"]
+
+  - job_name: "masjidfin-reporting"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["reporting-api:2004", "host.docker.internal:2004"]
+
+  - job_name: "masjidfin-audit-notif"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["audit-notif-api:2005", "host.docker.internal:2005"]
