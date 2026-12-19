@@ -26,8 +26,9 @@ type tenantCreatedPayload struct {
 // TenantCreatedConsumer listens to `masjidfin.tenant.created` and idempotently seeds
 // default ISAK 35 funds and Chart of Accounts for the newly activated mosque.
 type TenantCreatedConsumer struct {
-	uc  *usecase.LedgerUseCase
-	log *slog.Logger
+	uc              *usecase.LedgerUseCase
+	log             *slog.Logger
+	demoModeEnabled bool
 }
 
 func NewTenantCreatedConsumer(uc *usecase.LedgerUseCase, log *slog.Logger) *TenantCreatedConsumer {
@@ -35,6 +36,12 @@ func NewTenantCreatedConsumer(uc *usecase.LedgerUseCase, log *slog.Logger) *Tena
 		log = slog.Default()
 	}
 	return &TenantCreatedConsumer{uc: uc, log: log}
+}
+
+// WithDemoMode enables automatic seeding of sample demo journals when the active demo tenant is created.
+func (c *TenantCreatedConsumer) WithDemoMode(enabled bool) *TenantCreatedConsumer {
+	c.demoModeEnabled = enabled
+	return c
 }
 
 func (c *TenantCreatedConsumer) Start(ctx context.Context, client *messaging.Client) (jetstream.ConsumeContext, error) {
@@ -60,6 +67,12 @@ func (c *TenantCreatedConsumer) HandleMessage(ctx context.Context, msg jetstream
 
 	if err := c.uc.SeedDefaultISAK35(ctx, tenantID); err != nil {
 		return fmt.Errorf("seed default ISAK 35 for tenant %s: %w", tenantID, err)
+	}
+
+	if c.demoModeEnabled && tenantID == usecase.DemoActiveTenantID {
+		if err := c.uc.SeedDemoTransactions(ctx, tenantID); err != nil {
+			return fmt.Errorf("seed demo transactions for tenant %s: %w", tenantID, err)
+		}
 	}
 
 	c.log.Info("seeded default ISAK 35 funds and COA",

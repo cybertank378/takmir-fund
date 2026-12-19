@@ -168,7 +168,7 @@ func (w *ReportGeneratorWorker) ProcessJob(ctx context.Context, job entity.Repor
 
 	var fileBytes []byte
 	var contentType, ext string
-	title := fmt.Sprintf("Laporan %s Masjid (ISAK 35)", job.JobType)
+	title := exporter.DefaultReportHeader
 
 	switch strings.ToUpper(strings.TrimSpace(job.OutputFormat)) {
 	case "XLSX", "EXCEL":

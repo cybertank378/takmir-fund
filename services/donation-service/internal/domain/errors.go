@@ -22,4 +22,6 @@ var (
 	ErrForbiddenRole        = errors.New("insufficient finance role permission")
 	ErrMissingTenantID      = errors.New("missing tenant_id in context")
 	ErrMissingUserID        = errors.New("missing user_id in context")
+	ErrInvalidPledgeInput   = errors.New("invalid donation pledge input")
+	ErrDonationNotPaid      = errors.New("receipt is only available for PAID donations")
 )

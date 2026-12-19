@@ -11,6 +11,7 @@ import (
 
 	"github.com/masjidfin/backend/pkg/database"
 	"github.com/masjidfin/backend/pkg/messaging"
+	"github.com/masjidfin/backend/pkg/tenantctx"
 	"github.com/masjidfin/backend/services/tenant-iam-service/internal/application/usecase"
 	"github.com/masjidfin/backend/services/tenant-iam-service/internal/domain"
 	"github.com/masjidfin/backend/services/tenant-iam-service/internal/domain/entity"
@@ -163,7 +164,8 @@ func (r *TenantRepository) GetTenantBySlug(ctx context.Context, slug string) (*e
 	err := r.txMgr.WithSystemTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		const query = `
 			SELECT tenant_id, slug, timezone, approval_threshold,
-			       public_transparency_enabled, status, payment_gateway_config
+			       public_transparency_enabled, status, payment_gateway_config,
+			       mosque_name, mosque_code, mosque_type, region
 			FROM resolve_tenant_by_slug($1)
 		`
 		err := tx.QueryRow(ctx, query, slug).Scan(
@@ -174,6 +176,10 @@ func (r *TenantRepository) GetTenantBySlug(ctx context.Context, slug string) (*e
 			&cfg.PublicTransparencyEnabled,
 			&cfg.Status,
 			&cfg.PaymentGatewayConfig,
+			&cfg.MosqueName,
+			&cfg.MosqueCode,
+			&cfg.MosqueType,
+			&cfg.Region,
 		)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.ErrTenantNotFound
@@ -339,6 +345,202 @@ func (r *TenantRepository) UpsertMember(ctx context.Context, member entity.Finan
 	return &saved, nil
 }
 
+func (r *TenantRepository) ListTenants(ctx context.Context, filter entity.TenantListFilter) (*entity.TenantListResult, error) {
+	if filter.Page <= 0 {
+		filter.Page = 1
+	}
+	if filter.Limit <= 0 {
+		filter.Limit = 20
+	}
+	if filter.Limit > 100 {
+		filter.Limit = 100
+	}
+	offset := (filter.Page - 1) * filter.Limit
+
+	res := &entity.TenantListResult{
+		Items: []entity.TenantConfig{},
+		Page:  filter.Page,
+		Limit: filter.Limit,
+	}
+
+	err := r.txMgr.WithSystemTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT admin_count_tenants($1, $2)`, filter.Search, filter.Status).Scan(&res.Total); err != nil {
+			return fmt.Errorf("count tenants: %w", err)
+		}
+
+		const query = `
+			SELECT tenant_id, slug, custom_domain, timezone, approval_threshold,
+			       public_transparency_enabled, payment_gateway_config, status, activated_by,
+			       mosque_name, mosque_code, mosque_type, address, region, latitude, longitude, synced_at,
+			       plan_code, subscription_status, created_at, updated_at
+			FROM admin_list_tenants($1, $2, $3, $4)
+		`
+		rows, err := tx.Query(ctx, query, filter.Search, filter.Status, filter.Limit, offset)
+		if err != nil {
+			return fmt.Errorf("list tenants: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var cfg entity.TenantConfig
+			var statusStr string
+			if err := rows.Scan(
+				&cfg.TenantID, &cfg.Slug, &cfg.CustomDomain, &cfg.Timezone, &cfg.ApprovalThreshold,
+				&cfg.PublicTransparencyEnabled, &cfg.PaymentGatewayConfig, &statusStr, &cfg.ActivatedBy,
+				&cfg.MosqueName, &cfg.MosqueCode, &cfg.MosqueType, &cfg.Address, &cfg.Region,
+				&cfg.Latitude, &cfg.Longitude, &cfg.SyncedAt,
+				&cfg.PlanCode, &cfg.SubscriptionStatus, &cfg.CreatedAt, &cfg.UpdatedAt,
+			); err != nil {
+				return err
+			}
+			cfg.Status = entity.TenantStatus(statusStr)
+			res.Items = append(res.Items, cfg)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if res.Total > 0 {
+		res.TotalPages = int((res.Total + int64(res.Limit) - 1) / int64(res.Limit))
+	} else {
+		res.TotalPages = 1
+	}
+	return res, nil
+}
+
+func (r *TenantRepository) GetTenantByID(ctx context.Context, tenantID uuid.UUID) (*entity.TenantConfig, error) {
+	var cfg entity.TenantConfig
+	scopedCtx := tenantctx.WithTenantID(ctx, tenantID)
+
+	err := r.txMgr.WithTenantReadTx(scopedCtx, func(ctx context.Context, tx pgx.Tx) error {
+		const query = `
+			SELECT tc.tenant_id, tc.slug, tc.custom_domain, tc.timezone, tc.approval_threshold,
+			       tc.public_transparency_enabled, tc.payment_gateway_config, tc.status, tc.activated_by,
+			       tc.mosque_name, tc.mosque_code, tc.mosque_type, tc.address, tc.region,
+			       tc.latitude, tc.longitude, tc.synced_at,
+			       COALESCE(s.plan_code, 'FREE'), COALESCE(s.status, 'INACTIVE'),
+			       tc.created_at, tc.updated_at
+			FROM tenant_configs tc
+			LEFT JOIN subscriptions s ON s.tenant_id = tc.tenant_id
+			WHERE tc.tenant_id = $1
+			LIMIT 1
+		`
+		var statusStr string
+		err := tx.QueryRow(ctx, query, tenantID).Scan(
+			&cfg.TenantID, &cfg.Slug, &cfg.CustomDomain, &cfg.Timezone, &cfg.ApprovalThreshold,
+			&cfg.PublicTransparencyEnabled, &cfg.PaymentGatewayConfig, &statusStr, &cfg.ActivatedBy,
+			&cfg.MosqueName, &cfg.MosqueCode, &cfg.MosqueType, &cfg.Address, &cfg.Region,
+			&cfg.Latitude, &cfg.Longitude, &cfg.SyncedAt,
+			&cfg.PlanCode, &cfg.SubscriptionStatus,
+			&cfg.CreatedAt, &cfg.UpdatedAt,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrTenantNotFound
+		}
+		if err != nil {
+			return err
+		}
+		cfg.Status = entity.TenantStatus(statusStr)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func (r *TenantRepository) UpdateTenantStatus(ctx context.Context, tenantID uuid.UUID, status entity.TenantStatus) (*entity.TenantConfig, error) {
+	var updated entity.TenantConfig
+	scopedCtx := tenantctx.WithTenantID(ctx, tenantID)
+
+	err := r.txMgr.WithTenantTx(scopedCtx, func(ctx context.Context, tx pgx.Tx) error {
+		const query = `
+			UPDATE tenant_configs
+			SET status = $1, updated_at = NOW()
+			WHERE tenant_id = $2
+			RETURNING tenant_id, slug, custom_domain, timezone, approval_threshold,
+			          public_transparency_enabled, payment_gateway_config, status, activated_by,
+			          mosque_name, mosque_code, mosque_type, address, region,
+			          latitude, longitude, synced_at, created_at, updated_at
+		`
+		var statusStr string
+		err := tx.QueryRow(ctx, query, string(status), tenantID).Scan(
+			&updated.TenantID, &updated.Slug, &updated.CustomDomain, &updated.Timezone, &updated.ApprovalThreshold,
+			&updated.PublicTransparencyEnabled, &updated.PaymentGatewayConfig, &statusStr, &updated.ActivatedBy,
+			&updated.MosqueName, &updated.MosqueCode, &updated.MosqueType, &updated.Address, &updated.Region,
+			&updated.Latitude, &updated.Longitude, &updated.SyncedAt, &updated.CreatedAt, &updated.UpdatedAt,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrTenantNotFound
+		}
+		if err != nil {
+			return err
+		}
+		updated.Status = entity.TenantStatus(statusStr)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+func (r *TenantRepository) UpsertMosqueMetadata(ctx context.Context, meta entity.MosqueMetadata) (*entity.TenantConfig, error) {
+	var saved entity.TenantConfig
+	scopedCtx := tenantctx.WithTenantID(ctx, meta.TenantID)
+
+	err := r.txMgr.WithTenantTx(scopedCtx, func(ctx context.Context, tx pgx.Tx) error {
+		const query = `
+			INSERT INTO tenant_configs (
+				tenant_id, slug, timezone, approval_threshold, public_transparency_enabled,
+				payment_gateway_config, status, activated_by,
+				mosque_name, mosque_code, mosque_type, address, region, latitude, longitude, synced_at
+			)
+			VALUES (
+				$1, $2, 'Asia/Jakarta', 1000000, TRUE,
+				'{}'::jsonb, 'PENDING', $3,
+				$4, $5, $6, $7, $8, $9, $10, NOW()
+			)
+			ON CONFLICT (tenant_id) DO UPDATE SET
+				mosque_name = EXCLUDED.mosque_name,
+				mosque_code = COALESCE(EXCLUDED.mosque_code, tenant_configs.mosque_code),
+				mosque_type = EXCLUDED.mosque_type,
+				address     = EXCLUDED.address,
+				region      = EXCLUDED.region,
+				latitude    = COALESCE(EXCLUDED.latitude, tenant_configs.latitude),
+				longitude   = COALESCE(EXCLUDED.longitude, tenant_configs.longitude),
+				synced_at   = NOW(),
+				updated_at  = NOW()
+			RETURNING tenant_id, slug, custom_domain, timezone, approval_threshold,
+			          public_transparency_enabled, payment_gateway_config, status, activated_by,
+			          mosque_name, mosque_code, mosque_type, address, region,
+			          latitude, longitude, synced_at, created_at, updated_at
+		`
+		var statusStr string
+		err := tx.QueryRow(ctx, query,
+			meta.TenantID, meta.Slug, meta.SyncedBy,
+			meta.MosqueName, meta.MosqueCode, meta.MosqueType, meta.Address, meta.Region,
+			meta.Latitude, meta.Longitude,
+		).Scan(
+			&saved.TenantID, &saved.Slug, &saved.CustomDomain, &saved.Timezone, &saved.ApprovalThreshold,
+			&saved.PublicTransparencyEnabled, &saved.PaymentGatewayConfig, &statusStr, &saved.ActivatedBy,
+			&saved.MosqueName, &saved.MosqueCode, &saved.MosqueType, &saved.Address, &saved.Region,
+			&saved.Latitude, &saved.Longitude, &saved.SyncedAt, &saved.CreatedAt, &saved.UpdatedAt,
+		)
+		if err != nil {
+			return mapUniqueViolation(err)
+		}
+		saved.Status = entity.TenantStatus(statusStr)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &saved, nil
+}
+
 func mapUniqueViolation(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -348,4 +550,72 @@ func mapUniqueViolation(err error) error {
 		return domain.ErrTenantAlreadyActive
 	}
 	return fmt.Errorf("insert tenant_configs: %w", err)
+}
+
+func (r *TenantRepository) GetAdoptionStats(ctx context.Context) ([]entity.RegionAdoptionStat, error) {
+	var out []entity.RegionAdoptionStat
+	err := r.txMgr.WithSystemTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT region, total_tenants, masjid_count, musholla_count,
+			       active_count, pending_count, suspended_count, public_transparency_count
+			FROM admin_adoption_stats()
+		`)
+		if err != nil {
+			return fmt.Errorf("query admin_adoption_stats: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s entity.RegionAdoptionStat
+			if err := rows.Scan(
+				&s.Region, &s.TotalTenants, &s.MasjidCount, &s.MushollaCount,
+				&s.ActiveCount, &s.PendingCount, &s.SuspendedCount, &s.PublicTransparencyCount,
+			); err != nil {
+				return err
+			}
+			out = append(out, s)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (r *TenantRepository) CreateSubscriptionUpgradeRequest(
+	ctx context.Context,
+	req entity.SubscriptionUpgradeRequest,
+	eventPayload []byte,
+) (*entity.SubscriptionUpgradeRequest, error) {
+	var saved entity.SubscriptionUpgradeRequest
+	err := r.txMgr.WithTenantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			INSERT INTO subscription_upgrade_requests (
+				id, tenant_id, current_plan, target_plan, contact_name, contact_phone, notes, status, requested_by
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			RETURNING id, tenant_id, current_plan, target_plan, contact_name, contact_phone, notes, status, requested_by, created_at, updated_at
+		`, req.ID, req.TenantID, req.CurrentPlan, req.TargetPlan, req.ContactName, req.ContactPhone, req.Notes, req.Status, req.RequestedBy).Scan(
+			&saved.ID, &saved.TenantID, &saved.CurrentPlan, &saved.TargetPlan,
+			&saved.ContactName, &saved.ContactPhone, &saved.Notes, &saved.Status,
+			&saved.RequestedBy, &saved.CreatedAt, &saved.UpdatedAt,
+		)
+		if err != nil {
+			return err
+		}
+
+		if len(eventPayload) > 0 {
+			if _, err := messaging.InsertOutboxEvent(ctx, tx, messaging.OutboxEvent{
+				TenantID:      req.TenantID,
+				AggregateType: "subscription_upgrade_request",
+				AggregateID:   saved.ID,
+				EventType:     usecase.EventSubscriptionUpgradeRequested,
+				Payload:       eventPayload,
+			}); err != nil {
+				return fmt.Errorf("insert subscription upgrade outbox event: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &saved, nil
 }

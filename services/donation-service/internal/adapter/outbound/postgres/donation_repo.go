@@ -334,3 +334,122 @@ func scanDonationByIdempotency(ctx context.Context, tx pgx.Tx, key string) (*ent
 	d.Status = entity.DonationStatus(status)
 	return &d, nil
 }
+
+func (r *DonationRepository) GetDonationByID(ctx context.Context, donationID uuid.UUID) (*entity.Donation, string, error) {
+	var d entity.Donation
+	var campaignTitle string
+	err := r.txMgr.WithTenantReadTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var provider, status string
+		err := tx.QueryRow(ctx, `
+			SELECT d.id, d.tenant_id, d.campaign_id, d.fund_id, d.external_id, d.idempotency_key,
+			       d.donor_name, d.is_anonymous, d.amount, d.admin_fee, d.payment_method,
+			       d.payment_provider, COALESCE(d.payment_url, ''), d.status, d.paid_at, d.created_at,
+			       COALESCE(c.title, '')
+			FROM donations d
+			LEFT JOIN campaigns c ON c.id = d.campaign_id
+			WHERE d.id = $1
+		`, donationID).Scan(
+			&d.ID, &d.TenantID, &d.CampaignID, &d.FundID, &d.ExternalID, &d.IdempotencyKey,
+			&d.DonorName, &d.IsAnonymous, &d.Amount, &d.AdminFee, &d.PaymentMethod,
+			&provider, &d.PaymentURL, &status, &d.PaidAt, &d.CreatedAt,
+			&campaignTitle,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrDonationNotFound
+		}
+		if err != nil {
+			return err
+		}
+		d.PaymentProvider = entity.PaymentProviderName(provider)
+		d.Status = entity.DonationStatus(status)
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return &d, campaignTitle, nil
+}
+
+func (r *DonationRepository) ListPledges(ctx context.Context, status string) ([]entity.DonationPledge, error) {
+	var out []entity.DonationPledge
+	err := r.txMgr.WithTenantReadTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, tenant_id, fund_id, campaign_id, idempotency_key, donor_name,
+			       amount, frequency, next_due_date, status, notes, created_by, created_at, updated_at
+			FROM donation_pledges
+			WHERE ($1 = '' OR status = $1)
+			ORDER BY next_due_date ASC, created_at DESC
+		`, status)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p entity.DonationPledge
+			var freq, st string
+			if err := rows.Scan(
+				&p.ID, &p.TenantID, &p.FundID, &p.CampaignID, &p.IdempotencyKey, &p.DonorName,
+				&p.Amount, &freq, &p.NextDueDate, &st, &p.Notes, &p.CreatedBy, &p.CreatedAt, &p.UpdatedAt,
+			); err != nil {
+				return err
+			}
+			p.Frequency = entity.PledgeFrequency(freq)
+			p.Status = entity.PledgeStatus(st)
+			out = append(out, p)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (r *DonationRepository) CreatePledge(ctx context.Context, p entity.DonationPledge) (*entity.DonationPledge, error) {
+	var saved entity.DonationPledge
+	err := r.txMgr.WithTenantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if p.IdempotencyKey != nil && *p.IdempotencyKey != "" {
+			var freq, st string
+			err := tx.QueryRow(ctx, `
+				SELECT id, tenant_id, fund_id, campaign_id, idempotency_key, donor_name,
+				       amount, frequency, next_due_date, status, notes, created_by, created_at, updated_at
+				FROM donation_pledges
+				WHERE idempotency_key = $1
+			`, *p.IdempotencyKey).Scan(
+				&saved.ID, &saved.TenantID, &saved.FundID, &saved.CampaignID, &saved.IdempotencyKey, &saved.DonorName,
+				&saved.Amount, &freq, &saved.NextDueDate, &st, &saved.Notes, &saved.CreatedBy, &saved.CreatedAt, &saved.UpdatedAt,
+			)
+			if err == nil {
+				saved.Frequency = entity.PledgeFrequency(freq)
+				saved.Status = entity.PledgeStatus(st)
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+
+		var freq, st string
+		err := tx.QueryRow(ctx, `
+			INSERT INTO donation_pledges (
+				id, tenant_id, fund_id, campaign_id, idempotency_key, donor_name,
+				donor_phone, donor_email, amount, frequency, next_due_date, status, notes, created_by
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			RETURNING id, tenant_id, fund_id, campaign_id, idempotency_key, donor_name,
+			          amount, frequency, next_due_date, status, notes, created_by, created_at, updated_at
+		`, p.ID, p.TenantID, p.FundID, p.CampaignID, p.IdempotencyKey, p.DonorName,
+			p.DonorPhone, p.DonorEmail, p.Amount, string(p.Frequency), p.NextDueDate, string(p.Status), p.Notes, p.CreatedBy,
+		).Scan(
+			&saved.ID, &saved.TenantID, &saved.FundID, &saved.CampaignID, &saved.IdempotencyKey, &saved.DonorName,
+			&saved.Amount, &freq, &saved.NextDueDate, &st, &saved.Notes, &saved.CreatedBy, &saved.CreatedAt, &saved.UpdatedAt,
+		)
+		if err != nil {
+			return err
+		}
+		saved.Frequency = entity.PledgeFrequency(freq)
+		saved.Status = entity.PledgeStatus(st)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &saved, nil
+}

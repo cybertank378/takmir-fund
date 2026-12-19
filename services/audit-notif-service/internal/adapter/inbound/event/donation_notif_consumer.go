@@ -105,19 +105,19 @@ func (c *DonationNotificationConsumer) ProcessPayload(ctx context.Context, data 
 	if email := strings.TrimSpace(ev.DonorEmail); email != "" && c.factory != nil {
 		if adapter, err := c.factory.ForChannel(port.ChannelEmail); err == nil {
 			idemKey := "email:donation.paid:" + ev.DonationID
-			notifID, reserved, err := c.repo.ReserveNotification(scopedCtx, tenantID, idemKey, "EMAIL", maskEmail(email), "Kuitansi Donasi Masjid")
+			notifID, reserved, err := c.repo.ReserveNotification(scopedCtx, tenantID, idemKey, "EMAIL", maskEmail(email), "Kuitansi Donasi Masjid — TakmirAmanah")
 			if err != nil {
 				return fmt.Errorf("reserve email notification: %w", err)
 			}
 			if reserved {
 				htmlBody := fmt.Sprintf(
-					`<h2>Kuitansi Donasi Masjid</h2><p>Assalamu'alaikum <strong>%s</strong>,</p><p>Donasi Anda sebesar <strong>%s</strong> untuk <em>%s</em> telah kami terima.</p>`,
+					`<h2>Kuitansi Donasi Masjid — TakmirAmanah</h2><p>Assalamu'alaikum <strong>%s</strong>,</p><p>Donasi Anda sebesar <strong>%s</strong> untuk <em>%s</em> telah kami terima.</p><p><small>Dikirim otomatis oleh TakmirAmanah — Transparansi Keuangan Masjid &amp; Musholla (ISAK 35).</small></p>`,
 					donorName, amountFormatted, ev.CampaignTitle,
 				)
 				if _, sendErr := adapter.Send(scopedCtx, port.NotificationMessage{
 					Channel:   port.ChannelEmail,
 					Recipient: email,
-					Subject:   "Kuitansi Donasi Masjid",
+					Subject:   "Kuitansi Donasi Masjid — TakmirAmanah",
 					HTMLBody:  htmlBody,
 				}); sendErr != nil {
 					_ = c.repo.MarkNotificationFailed(scopedCtx, notifID, sendErr.Error())
@@ -142,13 +142,13 @@ func (c *DonationNotificationConsumer) ProcessPayload(ctx context.Context, data 
 			}
 			if reserved {
 				text := fmt.Sprintf(
-					"Assalamu'alaikum %s, terima kasih atas donasi Anda sebesar %s untuk %s (%s). Semoga menjadi amal jariyah.",
+					"Assalamu'alaikum %s, terima kasih atas donasi Anda sebesar %s untuk %s (%s). Semoga menjadi amal jariyah.\n— TakmirAmanah",
 					donorName, amountFormatted, ev.CampaignTitle, ev.PaymentMethod,
 				)
 				if _, sendErr := adapter.Send(scopedCtx, port.NotificationMessage{
 					Channel:   port.ChannelWhatsApp,
 					Recipient: targetPhone,
-					Subject:   "Terima Kasih Donasi Masjid",
+					Subject:   "Terima Kasih Donasi Masjid — TakmirAmanah",
 					TextBody:  text,
 				}); sendErr != nil {
 					_ = c.repo.MarkNotificationFailed(scopedCtx, notifID, sendErr.Error())

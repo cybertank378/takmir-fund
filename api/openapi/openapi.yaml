@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: MasjidFin / TakmirFund Backend API
+  title: "TakmirAmanah / TakmirFund Backend API — SaaS Akuntabilitas & Transparansi Keuangan Masjid-Musholla (ISAK 35)"
   version: 1.0.0
   description: |
     SaaS Multi-Tenant Manajemen Keuangan Masjid & Musholla berbasis standar ISAK 35
@@ -103,6 +103,227 @@ components:
           description: Kode OTP 6 digit dari email
           example: "123456"
 
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          description: Email akun pengurus yang terdaftar di TakmirDigital
+          example: pengurus@masjid.id
+
+    ResetPasswordRequest:
+      type: object
+      required: [email, otp, newPassword, confirmPassword]
+      properties:
+        email:
+          type: string
+          format: email
+          example: pengurus@masjid.id
+        otp:
+          type: string
+          description: Kode OTP reset password dari email
+          example: "123456"
+        newPassword:
+          type: string
+          format: password
+          minLength: 8
+          example: NewPass123!
+        confirmPassword:
+          type: string
+          format: password
+          minLength: 8
+          example: NewPass123!
+
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword, confirmPassword]
+      properties:
+        currentPassword:
+          type: string
+          format: password
+          example: OldPass123!
+        newPassword:
+          type: string
+          format: password
+          minLength: 8
+          example: NewPass123!
+        confirmPassword:
+          type: string
+          format: password
+          minLength: 8
+          example: NewPass123!
+
+    SessionContextResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          properties:
+            user:
+              type: object
+              properties:
+                id: { type: string, format: uuid }
+                name: { type: string, example: "Ahmad Bendahara" }
+                email: { type: string, format: email, example: "bendahara@masjid.id" }
+                username: { type: string, example: "ahmad_dkm" }
+                platform_role:
+                  type: string
+                  enum: [SUPER_ADMIN, ADMIN_LTMNU, PENGURUS_MASJID]
+            effective_role:
+              type: string
+              description: Role efektif — SUPER_ADMIN/ADMIN_LTMNU untuk platform, atau OWNER/TREASURER/AUDITOR/STAFF untuk pengurus masjid
+              example: TREASURER
+            is_platform_role:
+              type: boolean
+              example: false
+            is_demo:
+              type: boolean
+              description: True apabila sesi berasal dari signed demo_v1 token (DEMO_MODE_ENABLED=true)
+              example: true
+            onboarding_required:
+              type: boolean
+              description: True apabila pengurus masjid belum mengaktifkan modul keuangan di tenant_iam_db
+              example: false
+            tenant_id:
+              type: string
+              format: uuid
+              nullable: true
+            tenant:
+              type: object
+              nullable: true
+              properties:
+                tenant_id: { type: string, format: uuid }
+                slug: { type: string, example: "masjid-al-ikhlas" }
+                custom_domain: { type: string, nullable: true }
+                mosque_name: { type: string, example: "Masjid Jami Al Fattah" }
+                mosque_code: { type: string, nullable: true, example: "LTMNU-TNG-001" }
+                mosque_type: { type: string, example: "MASJID" }
+                region: { type: string, example: "Tangerang" }
+                status: { type: string, enum: [ACTIVE, PENDING, SUSPENDED] }
+                plan_code: { type: string, example: "FREE" }
+                subscription_status: { type: string, example: "ACTIVE" }
+                approval_threshold: { type: integer, format: int64, example: 1000000 }
+                public_transparency_enabled: { type: boolean, example: true }
+        meta:
+          type: object
+          properties:
+            request_id: { type: string }
+
+    DemoLoginRequest:
+      type: object
+      required: [persona]
+      properties:
+        persona:
+          type: string
+          enum: [SUPER_ADMIN, ADMIN_LTMNU, OWNER, TREASURER, AUDITOR, STAFF]
+          example: OWNER
+
+    DemoPersonasResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          properties:
+            demo_mode_enabled:
+              type: boolean
+              example: true
+            personas:
+              type: array
+              items:
+                type: object
+                properties:
+                  persona: { type: string, enum: [SUPER_ADMIN, ADMIN_LTMNU, OWNER, TREASURER, AUDITOR, STAFF] }
+                  account_name: { type: string, example: "H. Abdul Karim (Demo)" }
+                  role_label: { type: string, example: "Ketua DKM (Owner)" }
+                  workspace_group: { type: string, enum: [PLATFORM, TENANT] }
+                  description: { type: string }
+                  mosque_name: { type: string, example: "Masjid Agung Al-Ikhlas (Demo)" }
+        meta:
+          type: object
+          properties:
+            request_id: { type: string }
+
+    PublicTenantIdentityResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          properties:
+            tenant_id: { type: string, format: uuid }
+            slug: { type: string, example: "masjid-al-ikhlas" }
+            mosque_name: { type: string, example: "Masjid Jami Al Fattah" }
+            mosque_code: { type: string, nullable: true, example: "LTMNU-TNG-001" }
+            mosque_type: { type: string, example: "MASJID" }
+            region: { type: string, example: "Tangerang" }
+            status: { type: string, enum: [ACTIVE, PENDING, SUSPENDED] }
+        meta:
+          type: object
+          properties:
+            request_id: { type: string }
+
+    EnrichedTenantProfile:
+      type: object
+      description: Profil lengkap masjid/musholla gabungan master data resmi TakmirDigital (`db_takmir.mosques`) dan konfigurasi keuangan + langganan TakmirAmanah.
+      properties:
+        tenant_id: { type: string, format: uuid }
+        ltmnu_code: { type: string, example: "T1-36.71.01.1001-M-00001" }
+        mosque_name: { type: string, example: "Masjid Agung Al-Ikhlas (Demo)" }
+        popular_name: { type: string, example: "Masjid Al-Ikhlas Kisamaun" }
+        mosque_type: { type: string, enum: [MASJID, MUSHOLLA] }
+        simas_registered: { type: boolean }
+        simas_number: { type: string, nullable: true }
+        founded_year: { type: integer, nullable: true }
+        district_code: { type: string, example: "36.71.01" }
+        district_name: { type: string, example: "Tangerang" }
+        sub_district_code: { type: string, example: "36.71.01.1001" }
+        sub_district_name: { type: string, example: "Sukarasa" }
+        full_address: { type: string }
+        postal_code: { type: string }
+        phone: { type: string }
+        email: { type: string, format: email }
+        google_maps_url: { type: string, format: uri }
+        latitude: { type: number, nullable: true }
+        longitude: { type: number, nullable: true }
+        typology: { type: string, example: "Masjid Jami" }
+        capacity: { type: integer, nullable: true, example: 1500 }
+        ke_nuan_identity: { type: string }
+        land_status: { type: string }
+        building_status: { type: string }
+        completion_percentage: { type: integer, minimum: 0, maximum: 100 }
+        verification_status: { type: string, example: "TERVERIFIKASI" }
+        publication_status: { type: string, example: "DISETUJUI" }
+        slug: { type: string }
+        custom_domain: { type: string, nullable: true }
+        custom_domain_status: { type: string, enum: [CONFIGURED, NOT_CONFIGURED] }
+        timezone: { type: string, example: "Asia/Jakarta" }
+        approval_threshold: { type: integer, format: int64, example: 1000000 }
+        public_transparency_enabled: { type: boolean }
+        status: { type: string, enum: [ACTIVE, PENDING, SUSPENDED] }
+        plan_code: { type: string, enum: [FREE, PRO, ENTERPRISE] }
+        subscription_status: { type: string }
+        synced_at: { type: string, format: date-time, nullable: true }
+        updated_at: { type: string, format: date-time }
+
+    UpdateTenantStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ACTIVE, SUSPENDED]
+          example: ACTIVE
+
     ActivateTenantRequest:
       type: object
       required: [slug]
@@ -148,6 +369,10 @@ components:
         receipt_url:
           type: string
           format: uri
+        save_as_draft:
+          type: boolean
+          default: false
+          description: Jika true, simpan sebagai DRAFT (dapat dibuat oleh STAFF/TREASURER/OWNER; belum memengaruhi saldo)
 
     RecordExpenseRequest:
       type: object
@@ -174,6 +399,10 @@ components:
         receipt_url:
           type: string
           format: uri
+        save_as_draft:
+          type: boolean
+          default: false
+          description: Jika true, simpan sebagai DRAFT (dapat dibuat oleh STAFF/TREASURER/OWNER; belum memengaruhi saldo)
 
     RecordTransferRequest:
       type: object
@@ -197,6 +426,174 @@ components:
           minimum: 1
         description:
           type: string
+        save_as_draft:
+          type: boolean
+          default: false
+          description: Jika true, simpan sebagai DRAFT (dapat dibuat oleh STAFF/TREASURER/OWNER; belum memengaruhi saldo)
+
+    CreateFundRequest:
+      type: object
+      required: [code, name, restriction_type]
+      properties:
+        code:
+          type: string
+          minLength: 2
+          maxLength: 20
+          example: QBN
+        name:
+          type: string
+          example: Dana Qurban 1448H
+        description:
+          type: string
+          example: Pos dana khusus pelaksanaan ibadah qurban
+        restriction_type:
+          type: string
+          enum: [UNRESTRICTED, RESTRICTED]
+
+    UpdateFundRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        is_active:
+          type: boolean
+          description: Nonaktifkan pos dana kustom (ditolak untuk pos dana sistem default ISAK 35)
+
+    CreateAccountRequest:
+      type: object
+      required: [code, name, account_type]
+      properties:
+        code:
+          type: string
+          minLength: 2
+          maxLength: 20
+          example: "5102"
+        name:
+          type: string
+          example: Beban Kebersihan & Marbot
+        account_type:
+          type: string
+          enum: [ASSET, LIABILITY, NET_ASSET, REVENUE, EXPENSE]
+        normal_balance:
+          type: string
+          enum: [DEBIT, CREDIT]
+        fund_id:
+          type: string
+          format: uuid
+          nullable: true
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+
+    UpdateAccountRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        is_active:
+          type: boolean
+          description: Soft-deaktivasi akun (tanpa hard delete)
+
+    RejectJournalRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 5
+          example: Bukti kwitansi pembelian belum dilampirkan
+
+    ImportReconciliationRequest:
+      type: object
+      required: [rows]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+          nullable: true
+        rows:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [transaction_date, description, amount, direction]
+            properties:
+              transaction_date:
+                type: string
+                format: date
+              description:
+                type: string
+              amount:
+                type: integer
+                format: int64
+                minimum: 1
+              direction:
+                type: string
+                enum: [INFLOW, OUTFLOW]
+              reference_no:
+                type: string
+
+    MatchReconciliationRequest:
+      type: object
+      required: [journal_entry_id]
+      properties:
+        journal_entry_id:
+          type: string
+          format: uuid
+
+    CreatePledgeRequest:
+      type: object
+      required: [fund_id, donor_name, amount, frequency]
+      properties:
+        fund_id:
+          type: string
+          format: uuid
+        campaign_id:
+          type: string
+          format: uuid
+          nullable: true
+        donor_name:
+          type: string
+          example: H. Sulaiman
+        donor_phone:
+          type: string
+        donor_email:
+          type: string
+          format: email
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          example: 250000
+        frequency:
+          type: string
+          enum: [WEEKLY, MONTHLY, YEARLY]
+        next_due_date:
+          type: string
+          format: date
+        notes:
+          type: string
+
+    SubscriptionUpgradeRequest:
+      type: object
+      required: [target_plan]
+      properties:
+        target_plan:
+          type: string
+          enum: [PRO, ENTERPRISE]
+          example: PRO
+        contact_name:
+          type: string
+          example: H. Abdul Karim
+        contact_phone:
+          type: string
+          example: "081234567890"
+        notes:
+          type: string
+          example: Ingin upgrade paket PRO untuk custom domain & multi-rekening
 
     CreateCampaignRequest:
       type: object
@@ -250,6 +647,62 @@ paths:
       responses:
         "200":
           description: Healthy
+
+  /api/v1/system/health:
+    get:
+      tags: [System]
+      summary: Status kesehatan real-time, inspeksi container Docker, & latensi (ms) seluruh 6 layanan inti (SUPER_ADMIN only)
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Payload terstruktur `{ status, healthy_count, total_count, average_latency_ms, rls_status, docker_connected, checked_at, services }`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role SUPER_ADMIN
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+
+  /api/v1/system/services/{serviceId}/{action}:
+    post:
+      tags: [System]
+      summary: Kontrol lifecycle container Docker (`start` / `stop` / `restart`) untuk microservice dalam allowlist (SUPER_ADMIN only)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: serviceId
+          in: path
+          required: true
+          description: ID layanan dalam allowlist (`tenant-iam-service`, `ledger-service`, `donation-service`, `reporting-service`, `audit-notif-service`). `api-gateway`, `postgres`, `redis`, `nats` ditolak (`403 PROTECTED_SERVICE`).
+          schema:
+            type: string
+            enum: [tenant-iam-service, ledger-service, donation-service, reporting-service, audit-notif-service]
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [start, stop, restart]
+      responses:
+        "200":
+          description: Aksi berhasil dieksekusi pada container API (+ worker pasangan) dan status terbaru dikembalikan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "400":
+          description: Aksi tidak valid
+        "403":
+          description: Bukan SUPER_ADMIN (`FORBIDDEN_ROLE`) atau layanan terproteksi (`PROTECTED_SERVICE`)
+        "404":
+          description: Layanan atau container tidak ditemukan
+        "503":
+          description: Kontrol Docker dinonaktifkan (`DOCKER_CONTROL_DISABLED`)
 
   /api/auth/login:
     post:
@@ -315,6 +768,64 @@ paths:
       responses:
         "200":
           description: Email berhasil diverifikasi
+        "400":
+          description: OTP tidak valid atau sudah kedaluwarsa
+        "429":
+          description: Rate limit terlampaui (header `Retry-After` disertakan)
+
+  /api/auth/forgot-password:
+    post:
+      tags: [TakmirDigital Auth Proxy]
+      summary: Permintaan kode OTP reset password ke email terdaftar (TakmirDigital)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForgotPasswordRequest"
+      responses:
+        "200":
+          description: Permintaan diproses (OTP dikirim jika email terdaftar)
+        "429":
+          description: Rate limit terlampaui (header `Retry-After` disertakan)
+
+  /api/auth/reset-password:
+    post:
+      tags: [TakmirDigital Auth Proxy]
+      summary: Reset password akun menggunakan OTP yang dikirim ke email (TakmirDigital)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "200":
+          description: Password berhasil direset & sesi lama direvoke
+        "400":
+          description: OTP tidak valid atau konfirmasi password tidak cocok
+        "429":
+          description: Rate limit terlampaui (header `Retry-After` disertakan)
+
+  /api/auth/change-password:
+    post:
+      tags: [TakmirDigital Auth Proxy]
+      summary: Ubah password akun yang sedang login & rotasi `sessionVersion` (TakmirDigital)
+      security:
+        - TakmirSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "200":
+          description: Password berhasil diubah
+        "400":
+          description: Password lama salah atau password baru tidak valid
+        "401":
+          description: Sesi tidak valid
 
   /api/auth/logout:
     post:
@@ -324,7 +835,7 @@ paths:
         - TakmirSessionCookie: []
       responses:
         "200":
-          description: Logout berhasil
+          description: Logout berhasil (header `Set-Cookie` menghapus `takmir_session`)
 
   /api/auth/me:
     get:
@@ -334,7 +845,210 @@ paths:
         - TakmirSessionCookie: []
       responses:
         "200":
-          description: Sesi valid
+          description: Sesi valid (profil user TakmirDigital)
+        "401":
+          description: Sesi tidak valid atau sudah kedaluwarsa
+
+  /api/v1/auth/demo-personas:
+    get:
+      tags: [Demo Access]
+      summary: Daftar 6 persona demo SaaS (aktif hanya jika `DEMO_MODE_ENABLED=true`)
+      responses:
+        "200":
+          description: Daftar 6 persona demo beserta metadata workspace & fitur yang dapat diuji
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DemoPersonasResponse"
+        "404":
+          description: Mode demo dinonaktifkan (`DEMO_MODE_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+        "429":
+          description: Rate limit terlampaui (20 req/menit per IP)
+
+  /api/v1/auth/demo-login:
+    post:
+      tags: [Demo Access]
+      summary: Login cepat dengan salah satu dari 6 persona demo (set HttpOnly cookie `takmir_session` bertanda tangan HMAC-SHA256 `demo_v1`)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DemoLoginRequest"
+      responses:
+        "200":
+          description: Login demo berhasil (set HttpOnly cookie `takmir_session` + seed idempotent tenant & finance roles)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionContextResponse"
+        "400":
+          description: Kode persona tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+        "404":
+          description: Mode demo dinonaktifkan (`DEMO_MODE_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+        "429":
+          description: Rate limit terlampaui (20 req/menit per IP)
+
+  /api/v1/tenants/session:
+    get:
+      tags: [Tenant Config & Finance RBAC]
+      summary: Agregasi konteks sesi login (profil user, finance/platform effective_role, onboarding_required, dan ringkasan tenant)
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: "Konteks sesi aktif (jika pengurus masjid belum aktivasi, tetap 200 dengan `onboarding_required: true`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionContextResponse"
+        "401":
+          description: Sesi tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+
+  /api/v1/tenants:
+    get:
+      tags: [Tenant Management (SUPER_ADMIN)]
+      summary: Daftar seluruh tenant masjid/musholla + metadata TakmirDigital & status langganan (SUPER_ADMIN only)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: search
+          in: query
+          description: Cari berdasarkan nama masjid, kode LTMNU, slug, atau wilayah
+          schema: { type: string }
+        - name: status
+          in: query
+          description: Filter status operasional tenant
+          schema: { type: string, enum: [ACTIVE, PENDING, SUSPENDED] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        "200":
+          description: Daftar tenant terpaginasi
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role SUPER_ADMIN
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+
+  /api/v1/tenants/adoption-stats:
+    get:
+      tags: [Tenant Management (SUPER_ADMIN)]
+      summary: Statistik adopsi Masjid & Musholla per wilayah/kecamatan, status aktivasi, dan persentase transparansi publik — TANPA saldo kas privat (SUPER_ADMIN & ADMIN_LTMNU)
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Agregasi statistik adopsi non-finansial
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role SUPER_ADMIN atau ADMIN_LTMNU
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+
+  /api/v1/tenants/sync:
+    post:
+      tags: [Tenant Management (SUPER_ADMIN)]
+      summary: Sinkronisasi data master masjid/musholla dari TakmirDigital (/api/public/directory) ke tenant_iam_db (SUPER_ADMIN only)
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Ringkasan hasil sinkronisasi (total_fetched, synced_count, failed_count, synced_at)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role SUPER_ADMIN
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+
+  /api/v1/tenants/{id}:
+    get:
+      tags: [Tenant Management (SUPER_ADMIN)]
+      summary: Detail konfigurasi & metadata satu tenant masjid berdasarkan UUID (SUPER_ADMIN only)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Detail tenant masjid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role SUPER_ADMIN
+        "404":
+          description: Tenant tidak ditemukan
+
+  /api/v1/tenants/{id}/status:
+    patch:
+      tags: [Tenant Management (SUPER_ADMIN)]
+      summary: Aktivasi atau Suspend tenant (ACTIVE / SUSPENDED) + invalidasi cache Redis API Gateway (SUPER_ADMIN only)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTenantStatusRequest"
+      responses:
+        "200":
+          description: Status tenant diperbarui & cache slug di-invalidasi
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role SUPER_ADMIN
+        "404":
+          description: Tenant tidak ditemukan
+        "422":
+          description: Status tidak valid (harus ACTIVE atau SUSPENDED)
 
   /api/v1/tenants/activate:
     post:
@@ -355,22 +1069,67 @@ paths:
   /api/v1/tenants/me:
     get:
       tags: [Tenant Config & Finance RBAC]
-      summary: Ambil konfigurasi keuangan masjid aktif
+      summary: Ambil profil lengkap masjid (`EnrichedTenantProfile` — gabungan master TakmirDigital & konfigurasi keuangan TakmirAmanah)
       security:
         - TakmirSessionCookie: []
       responses:
         "200":
-          description: Konfigurasi tenant
+          description: Profil lengkap masjid (`EnrichedTenantProfile`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, const: true }
+                  data: { $ref: "#/components/schemas/EnrichedTenantProfile" }
 
   /api/v1/tenants/me/config:
     patch:
       tags: [Tenant Config & Finance RBAC]
-      summary: Perbarui konfigurasi (`approval_threshold`, `public_transparency_enabled`) — OWNER only
+      summary: Perbarui konfigurasi (`approval_threshold`, `public_transparency_enabled`, `custom_domain`) & kembalikan `EnrichedTenantProfile` utuh — OWNER only (tolak STAFF/TREASURER/AUDITOR dengan 403)
       security:
         - TakmirSessionCookie: []
       responses:
         "200":
-          description: Diperbarui
+          description: Konfigurasi diperbarui (`EnrichedTenantProfile`)
+        "403":
+          description: Khusus role OWNER (`FORBIDDEN_ROLE`)
+
+  /api/v1/tenants/me/refresh-master:
+    post:
+      tags: [Tenant Config & Finance RBAC]
+      summary: Invalidasi cache master profil TakmirDigital untuk tenant aktif & ambil ulang `EnrichedTenantProfile` terbaru — OWNER & SUPER_ADMIN
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Profil master terbaru (`EnrichedTenantProfile`)
+        "403":
+          description: Khusus role OWNER atau SUPER_ADMIN
+
+  /api/v1/tenants/me/subscription-upgrade:
+    post:
+      tags: [Tenant Config & Finance RBAC]
+      summary: Ajukan upgrade paket langganan (`FREE` -> `PRO`/`ENTERPRISE`) beserta kontak & catatan DKM — OWNER only
+      security:
+        - TakmirSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubscriptionUpgradeRequest"
+      responses:
+        "201":
+          description: Pengajuan upgrade paket tercatat & diteruskan ke SUPER_ADMIN
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role OWNER
+        "422":
+          description: Paket tujuan tidak valid (harus PRO atau ENTERPRISE)
 
   /api/v1/tenants/members:
     get:
@@ -399,6 +1158,60 @@ paths:
       responses:
         "200":
           description: Daftar dana
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Tambah pos dana kustom ISAK 35 (`UNRESTRICTED`/`RESTRICTED`) — OWNER/TREASURER
+      security:
+        - TakmirSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFundRequest"
+      responses:
+        "201":
+          description: Pos dana baru dibuat
+        "409":
+          description: Kode pos dana sudah digunakan
+
+  /api/v1/ledger/funds/summary:
+    get:
+      tags: [Ledger ISAK 35]
+      summary: Ringkasan arus masuk, keluar, dan saldo bersih per Pos Dana ISAK 35 (int64 Rupiah)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: as_of
+          in: query
+          description: Opsional tanggal batas saldo (YYYY-MM-DD)
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: Ringkasan saldo per pos dana
+
+  /api/v1/ledger/funds/{id}:
+    patch:
+      tags: [Ledger ISAK 35]
+      summary: Ubah nama/deskripsi atau nonaktifkan pos dana kustom (menolak penonaktifan dana sistem default) — OWNER only
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateFundRequest"
+      responses:
+        "200":
+          description: Pos dana diperbarui
+        "422":
+          description: Pos dana sistem default ISAK 35 tidak boleh dinonaktifkan
 
   /api/v1/ledger/accounts:
     get:
@@ -409,6 +1222,43 @@ paths:
       responses:
         "200":
           description: Daftar akun
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Tambah akun COA kustom — OWNER/TREASURER
+      security:
+        - TakmirSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccountRequest"
+      responses:
+        "201":
+          description: Akun COA baru dibuat
+        "409":
+          description: Kode akun sudah digunakan
+
+  /api/v1/ledger/accounts/{id}:
+    patch:
+      tags: [Ledger ISAK 35]
+      summary: "Ubah nama atau nonaktifkan akun COA (`is_active: false`) tanpa hard delete — OWNER only"
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAccountRequest"
+      responses:
+        "200":
+          description: Akun COA diperbarui
 
   /api/v1/ledger/journals:
     get:
@@ -474,6 +1324,25 @@ paths:
         "201":
           description: Jurnal transfer tercatat
 
+  /api/v1/ledger/journals/{id}/submit:
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Ajukan jurnal `DRAFT` menjadi `POSTED` atau `PENDING_APPROVAL` (sesuai `approval_threshold`) — TREASURER & OWNER
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Jurnal diajukan (`POSTED` atau `PENDING_APPROVAL`)
+        "409":
+          description: Jurnal bukan berstatus DRAFT
+
   /api/v1/ledger/journals/{id}/approve:
     post:
       tags: [Ledger ISAK 35]
@@ -490,6 +1359,33 @@ paths:
       responses:
         "200":
           description: Jurnal disetujui (`POSTED`)
+
+  /api/v1/ledger/journals/{id}/reject:
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Tolak jurnal `PENDING_APPROVAL` menjadi `REJECTED` dengan alasan wajib (min 5 karakter) + outbox audit event — OWNER only
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectJournalRequest"
+      responses:
+        "200":
+          description: Jurnal ditolak (`REJECTED`)
+        "409":
+          description: Jurnal bukan berstatus PENDING_APPROVAL
+        "422":
+          description: Alasan penolakan wajib minimal 5 karakter
 
   /api/v1/ledger/journals/{id}/reverse:
     post:
@@ -509,6 +1405,16 @@ paths:
         "201":
           description: Jurnal pembalik tercatat
 
+  /api/v1/ledger/periods:
+    get:
+      tags: [Ledger ISAK 35]
+      summary: Riwayat daftar periode buku bulanan yang telah ditutup (`CLOSED`) beserta `closed_by` dan `closed_at`
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Daftar periode buku tertutup
+
   /api/v1/ledger/periods/close:
     post:
       tags: [Ledger ISAK 35]
@@ -518,6 +1424,67 @@ paths:
       responses:
         "200":
           description: Periode buku ditutup
+
+  /api/v1/ledger/reconciliation:
+    get:
+      tags: [Ledger ISAK 35]
+      summary: Daftar baris mutasi bank rekonsiliasi (opsional filter `status=UNMATCHED|MATCHED`)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [UNMATCHED, MATCHED] }
+      responses:
+        "200":
+          description: Daftar mutasi bank
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Simpan batch baris CSV mutasi bank secara idempotent — OWNER/TREASURER
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImportReconciliationRequest"
+      responses:
+        "201":
+          description: Batch mutasi bank tersimpan
+
+  /api/v1/ledger/reconciliation/{id}/match:
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Cocokkan manual satu mutasi bank dengan jurnal `POSTED` — OWNER/TREASURER
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MatchReconciliationRequest"
+      responses:
+        "200":
+          description: Mutasi bank berhasil dicocokkan
+
+  /api/v1/ledger/reconciliation/auto-match:
+    post:
+      tags: [Ledger ISAK 35]
+      summary: Cocokkan otomatis mutasi bank `UNMATCHED` dengan jurnal `POSTED` (nominal sama & rentang ±3 hari) — OWNER/TREASURER
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Hasil pencocokan otomatis (`matched_count`, `matched_items`)
 
   /api/v1/donations/campaigns:
     get:
@@ -542,6 +1509,53 @@ paths:
       responses:
         "201":
           description: Kampanye dibuat
+
+  /api/v1/donations/{id}/receipt:
+    get:
+      tags: [Donations]
+      summary: Payload kwitansi digital resmi untuk donasi berstatus `PAID`
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Kwitansi digital resmi donatur (tanpa PII nomor telepon)
+        "404":
+          description: Donasi tidak ditemukan
+        "409":
+          description: Donasi belum berstatus PAID
+
+  /api/v1/donations/pledges:
+    get:
+      tags: [Donations]
+      summary: Daftar ikrar donasi rutin (mingguan/bulanan/tahunan)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [ACTIVE, PAUSED, COMPLETED, CANCELED] }
+      responses:
+        "200":
+          description: Daftar ikrar donasi rutin
+    post:
+      tags: [Donations]
+      summary: Catat ikrar donasi rutin mingguan/bulanan/tahunan (`int64` Rupiah) — OWNER/TREASURER
+      security:
+        - TakmirSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePledgeRequest"
+      responses:
+        "201":
+          description: Ikrar donasi rutin tersimpan
 
   /api/v1/public/{slug}/campaigns:
     get:
@@ -643,6 +1657,88 @@ paths:
       responses:
         "200":
           description: Laporan keuangan harian Ramadan
+
+  /api/v1/public/directory:
+    get:
+      tags: [Public Transparency & Donations]
+      summary: Direktori publik masjid & musholla `TERVERIFIKASI` + `DISETUJUI` dari TakmirDigital beserta `slug` & status transparansi TakmirAmanah (tanpa PII nomor HP/email)
+      parameters:
+        - name: search
+          in: query
+          description: Pencarian nama, kode LTMNU, alamat, kecamatan, atau kelurahan
+          schema: { type: string }
+        - name: district_code
+          in: query
+          description: Filter kode kecamatan BPS (mis. `36.71.01`)
+          schema: { type: string }
+        - name: type
+          in: query
+          description: Filter jenis rumah ibadah
+          schema: { type: string, enum: [MASJID, MUSHOLLA] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        "200":
+          description: Daftar direktori masjid/musholla terpaginasi (tanpa PII)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "429":
+          description: Rate limit publik terlampaui (60 req/menit per IP)
+
+  /api/v1/public/prayer-times:
+    get:
+      tags: [Public Transparency & Donations]
+      summary: Jadwal Sholat Resmi Kementerian Agama RI (3-Tier Hybrid SIHAT -> Bimas Islam -> Hisab Lokal + Redis Cache 24 jam) beserta tanggal Hijriah (publik tanpa login)
+      parameters:
+        - name: slug
+          in: query
+          description: Opsional slug masjid untuk resolusi koordinat & zona waktu
+          schema: { type: string }
+        - name: date
+          in: query
+          description: Opsional tanggal Masehi (YYYY-MM-DD, default hari ini)
+          schema: { type: string, format: date }
+        - name: hijri_offset
+          in: query
+          description: Penyesuaian kalender Hijriah (-2..+2 hari sesuai Sidang Isbat)
+          schema: { type: integer, minimum: -2, maximum: 2, default: 0 }
+      responses:
+        "200":
+          description: Payload `{ gregorian_date, day_name_id, hijri_date, prayer_times }` lengkap dengan `dhuha`, `region_name`, dan `schedule_source` (`SIHAT_KEMENAG_OFFICIAL` | `BIMAS_ISLAM_KEMENAG` | `HISAB_KEMENAG_LOCAL`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "429":
+          description: Rate limit publik terlampaui (60 req/menit per IP)
+
+  /api/v1/public/{slug}/identity:
+    get:
+      tags: [Public Transparency & Donations]
+      summary: Identitas ringkas masjid untuk badge konteks pada halaman Login subdomain `<slug>.ltmnukotatangerang.com` (publik tanpa cookie auth)
+      parameters:
+        - $ref: "#/components/parameters/TenantSlugPath"
+      responses:
+        "200":
+          description: Identitas publik masjid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicTenantIdentityResponse"
+        "404":
+          description: Subdomain/slug masjid tidak ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeError"
+        "429":
+          description: Rate limit publik terlampaui (60 req/menit per IP)
 
   /api/v1/public/{slug}/tv-summary:
     get:

@@ -31,12 +31,22 @@ const (
 var ErrUnauthenticated = errors.New("middleware: unauthenticated session")
 
 // Actor represents the authenticated user returned by TakmirDigital GET /api/auth/me.
+// Supports both "id" and "userId" JSON keys returned by TakmirDigital endpoints.
 type Actor struct {
 	ID       uuid.UUID  `json:"id"`
+	UserID   uuid.UUID  `json:"userId,omitempty"`
 	Name     string     `json:"name"`
 	Email    string     `json:"email"`
+	Username string     `json:"username"`
+	Phone    string     `json:"phone"`
 	Role     string     `json:"role"`
 	MosqueID *uuid.UUID `json:"mosqueId"`
+}
+
+func (a *Actor) normalize() {
+	if a.ID == uuid.Nil && a.UserID != uuid.Nil {
+		a.ID = a.UserID
+	}
 }
 
 // SessionCache caches verified Actor objects keyed by SHA-256(sessionCookie).
@@ -86,23 +96,27 @@ func (c *MemorySessionCache) Set(_ context.Context, key string, actor Actor, ttl
 
 // TakmirAuthConfig configures the TakmirDigital Auth API middleware.
 type TakmirAuthConfig struct {
-	BaseURL    string
-	CookieName string
-	HTTPClient *http.Client
-	Cache      SessionCache
-	CacheTTL   time.Duration
-	Logger     *slog.Logger
+	BaseURL           string
+	CookieName        string
+	HTTPClient        *http.Client
+	Cache             SessionCache
+	CacheTTL          time.Duration
+	Logger            *slog.Logger
+	DemoModeEnabled   bool
+	DemoSessionSecret string
 }
 
 // TakmirAuth validates incoming requests against TakmirDigital GET /api/auth/me
 // and injects tenant_id, user_id, role, and request_id into context.Context.
 type TakmirAuth struct {
-	baseURL    string
-	cookieName string
-	httpClient *http.Client
-	cache      SessionCache
-	cacheTTL   time.Duration
-	log        *slog.Logger
+	baseURL         string
+	cookieName      string
+	httpClient      *http.Client
+	cache           SessionCache
+	cacheTTL        time.Duration
+	log             *slog.Logger
+	demoModeEnabled bool
+	demoSecret      string
 }
 
 // NewTakmirAuth constructs a TakmirAuth verifier/middleware.
@@ -110,6 +124,9 @@ func NewTakmirAuth(cfg TakmirAuthConfig) (*TakmirAuth, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if baseURL == "" {
 		return nil, errors.New("middleware: TakmirDigital BaseURL is required")
+	}
+	if cfg.DemoModeEnabled && len(cfg.DemoSessionSecret) < MinDemoSecretLen {
+		return nil, ErrInvalidDemoSecret
 	}
 	cookieName := cfg.CookieName
 	if cookieName == "" {
@@ -129,19 +146,33 @@ func NewTakmirAuth(cfg TakmirAuthConfig) (*TakmirAuth, error) {
 	}
 
 	return &TakmirAuth{
-		baseURL:    baseURL,
-		cookieName: cookieName,
-		httpClient: httpClient,
-		cache:      cfg.Cache,
-		cacheTTL:   cacheTTL,
-		log:        log,
+		baseURL:         baseURL,
+		cookieName:      cookieName,
+		httpClient:      httpClient,
+		cache:           cfg.Cache,
+		cacheTTL:        cacheTTL,
+		log:             log,
+		demoModeEnabled: cfg.DemoModeEnabled,
+		demoSecret:      cfg.DemoSessionSecret,
 	}, nil
 }
 
-// VerifySession validates the takmir_session cookie value against TakmirDigital GET /api/auth/me.
+// VerifySession validates the takmir_session cookie value against TakmirDigital GET /api/auth/me
+// or verifies a signed demo_v1 token when DEMO_MODE_ENABLED=true.
 func (a *TakmirAuth) VerifySession(ctx context.Context, sessionCookie string) (*Actor, error) {
 	if sessionCookie == "" {
 		return nil, ErrUnauthenticated
+	}
+
+	if strings.HasPrefix(sessionCookie, DemoTokenPrefix) {
+		if !a.demoModeEnabled || len(a.demoSecret) < MinDemoSecretLen {
+			return nil, ErrUnauthenticated
+		}
+		actor, _, err := VerifyDemoToken(a.demoSecret, sessionCookie)
+		if err != nil {
+			return nil, ErrUnauthenticated
+		}
+		return actor, nil
 	}
 
 	cacheKey := hashSessionKey(sessionCookie)
@@ -194,11 +225,14 @@ func (a *TakmirAuth) VerifySession(ctx context.Context, sessionCookie string) (*
 }
 
 func parseActorData(raw json.RawMessage) (*Actor, error) {
-	// Support both flat `{ "id": ..., "role": ..., "mosqueId": ... }`
+	// Support both flat `{ "id"|"userId": ..., "role": ..., "mosqueId": ... }`
 	// and nested `{ "user": { ... } }` or `{ "actor": { ... } }`.
 	var direct Actor
-	if err := json.Unmarshal(raw, &direct); err == nil && direct.ID != uuid.Nil {
-		return &direct, nil
+	if err := json.Unmarshal(raw, &direct); err == nil {
+		direct.normalize()
+		if direct.ID != uuid.Nil {
+			return &direct, nil
+		}
 	}
 
 	var nested struct {
@@ -208,11 +242,17 @@ func parseActorData(raw json.RawMessage) (*Actor, error) {
 	if err := json.Unmarshal(raw, &nested); err != nil {
 		return nil, err
 	}
-	if nested.Actor != nil && nested.Actor.ID != uuid.Nil {
-		return nested.Actor, nil
+	if nested.Actor != nil {
+		nested.Actor.normalize()
+		if nested.Actor.ID != uuid.Nil {
+			return nested.Actor, nil
+		}
 	}
-	if nested.User != nil && nested.User.ID != uuid.Nil {
-		return nested.User, nil
+	if nested.User != nil {
+		nested.User.normalize()
+		if nested.User.ID != uuid.Nil {
+			return nested.User, nil
+		}
 	}
 	return nil, ErrUnauthenticated
 }
@@ -258,6 +298,15 @@ func (a *TakmirAuth) Middleware(next http.Handler) http.Handler {
 
 		ctx = tenantctx.WithUserID(ctx, actor.ID)
 		ctx = tenantctx.WithRole(ctx, actor.Role)
+		ctx = tenantctx.WithActorProfile(ctx, tenantctx.ActorProfile{
+			ID:       actor.ID,
+			Name:     actor.Name,
+			Email:    actor.Email,
+			Username: actor.Username,
+			Phone:    actor.Phone,
+			Role:     actor.Role,
+			MosqueID: actor.MosqueID,
+		})
 		if tenantID != uuid.Nil {
 			ctx = tenantctx.WithTenantID(ctx, tenantID)
 		}

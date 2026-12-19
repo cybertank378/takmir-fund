@@ -303,3 +303,202 @@ func TestAPIGatewayLapis1CrossTenantGuardAndWebhookPassthrough(t *testing.T) {
 		t.Fatalf("webhook passthrough failed: code=%d sig=%q body=%q", recWH.Code, gotWebhookSig, gotWebhookBody)
 	}
 }
+
+func TestPublicIdentityRouteAndAuthProxyHeaders(t *testing.T) {
+	var gotIdentityPath string
+	tenantSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotIdentityPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"success":true,"data":{"slug":"masjid-a","mosque_name":"Masjid A"}}`))
+	}))
+	defer tenantSrv.Close()
+
+	var gotForwardedFor string
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotForwardedFor = r.Header.Get("X-Forwarded-For")
+		http.SetCookie(w, &http.Cookie{
+			Name:     "takmir_session",
+			Value:    "jwt-sample",
+			Path:     "/",
+			HttpOnly: true,
+		})
+		w.Header().Set("Retry-After", "45")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer authSrv.Close()
+
+	router, err := gateway.NewRouter(gateway.Options{
+		BaseDomain: "ltmnukotatangerang.com",
+		Upstreams: gateway.Upstreams{
+			TakmirAuthAPI: authSrv.URL,
+			TenantIAM:     tenantSrv.URL,
+			Ledger:        tenantSrv.URL,
+			Donation:      tenantSrv.URL,
+			Reporting:     tenantSrv.URL,
+			AuditNotif:    tenantSrv.URL,
+		},
+		RateLimiter: gateway.NewRateLimiter("", ""),
+		AuthMiddleware: func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			})
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	// 1. Public identity route forwards to tenant-iam-service without requiring auth
+	recIdent := httptest.NewRecorder()
+	router.ServeHTTP(recIdent, httptest.NewRequest(http.MethodGet, "/api/v1/public/masjid-a/identity", nil))
+	if recIdent.Code != http.StatusOK || gotIdentityPath != "/api/v1/public/masjid-a/identity" {
+		t.Fatalf("public identity proxy failed: code=%d path=%q", recIdent.Code, gotIdentityPath)
+	}
+
+	// 1b. Public prayer-times route forwards to reporting-service without requiring auth
+	recPrayer := httptest.NewRecorder()
+	router.ServeHTTP(recPrayer, httptest.NewRequest(http.MethodGet, "/api/v1/public/prayer-times?date=2026-12-19", nil))
+	if recPrayer.Code != http.StatusOK || gotIdentityPath != "/api/v1/public/prayer-times" {
+		t.Fatalf("public prayer-times proxy failed: code=%d path=%q", recPrayer.Code, gotIdentityPath)
+	}
+
+	// 1c. Public directory route forwards to tenant-iam-service without requiring auth
+	recDir := httptest.NewRecorder()
+	router.ServeHTTP(recDir, httptest.NewRequest(http.MethodGet, "/api/v1/public/directory?type=MASJID", nil))
+	if recDir.Code != http.StatusOK || gotIdentityPath != "/api/v1/public/directory" {
+		t.Fatalf("public directory proxy failed: code=%d path=%q", recDir.Code, gotIdentityPath)
+	}
+
+	// 2. /api/auth/login preserves Set-Cookie, Retry-After, and X-Forwarded-For (CF-Connecting-IP fallback)
+	reqLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"identifier":"u","password":"p"}`))
+	reqLogin.Header.Set("CF-Connecting-IP", "203.0.113.42")
+	recLogin := httptest.NewRecorder()
+	router.ServeHTTP(recLogin, reqLogin)
+	if recLogin.Code != http.StatusOK {
+		t.Fatalf("auth login proxy status = %d, want 200", recLogin.Code)
+	}
+	if recLogin.Header().Get("Set-Cookie") == "" || recLogin.Header().Get("Retry-After") != "45" {
+		t.Fatalf("expected Set-Cookie and Retry-After preserved, got Set-Cookie=%q Retry-After=%q",
+			recLogin.Header().Get("Set-Cookie"), recLogin.Header().Get("Retry-After"))
+	}
+	if gotForwardedFor == "" || gotForwardedFor[:12] != "203.0.113.42" {
+		t.Fatalf("expected X-Forwarded-For starting with 203.0.113.42, got %q", gotForwardedFor)
+	}
+
+	// 3. /api/v1/auth/demo-personas and /api/v1/auth/demo-login route to tenant-iam-service (NOT takmirProxy)
+	recDemoPersonas := httptest.NewRecorder()
+	router.ServeHTTP(recDemoPersonas, httptest.NewRequest(http.MethodGet, "/api/v1/auth/demo-personas", nil))
+	if recDemoPersonas.Code != http.StatusOK || gotIdentityPath != "/api/v1/auth/demo-personas" {
+		t.Fatalf("demo-personas route failed: code=%d tenantPath=%q", recDemoPersonas.Code, gotIdentityPath)
+	}
+
+	recDemoLogin := httptest.NewRecorder()
+	router.ServeHTTP(recDemoLogin, httptest.NewRequest(http.MethodPost, "/api/v1/auth/demo-login", bytes.NewBufferString(`{"persona":"OWNER"}`)))
+	if recDemoLogin.Code != http.StatusOK || gotIdentityPath != "/api/v1/auth/demo-login" {
+		t.Fatalf("demo-login route failed: code=%d tenantPath=%q", recDemoLogin.Code, gotIdentityPath)
+	}
+}
+
+func TestSystemHealthEndpoint(t *testing.T) {
+	makeReadyz := func(code int) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/readyz" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		}))
+	}
+
+	tenantSrv := makeReadyz(http.StatusOK)
+	ledgerSrv := makeReadyz(http.StatusOK)
+	donationSrv := makeReadyz(http.StatusOK)
+	reportingSrv := makeReadyz(http.StatusOK)
+	auditDownSrv := makeReadyz(http.StatusServiceUnavailable)
+	defer tenantSrv.Close()
+	defer ledgerSrv.Close()
+	defer donationSrv.Close()
+	defer reportingSrv.Close()
+	defer auditDownSrv.Close()
+
+	var currentRole string
+	authMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := tenantctx.WithRole(r.Context(), currentRole)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+
+	router, err := gateway.NewRouter(gateway.Options{
+		BaseDomain: "ltmnukotatangerang.com",
+		Upstreams: gateway.Upstreams{
+			TakmirAuthAPI: tenantSrv.URL,
+			TenantIAM:     tenantSrv.URL,
+			Ledger:        ledgerSrv.URL,
+			Donation:      donationSrv.URL,
+			Reporting:     reportingSrv.URL,
+			AuditNotif:    auditDownSrv.URL,
+		},
+		RateLimiter:    gateway.NewRateLimiter("", ""),
+		AuthMiddleware: authMW,
+	})
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	// 1. Non-SUPER_ADMIN is forbidden (403)
+	currentRole = tenantctx.RoleAdminLTMNU
+	rec403 := httptest.NewRecorder()
+	router.ServeHTTP(rec403, httptest.NewRequest(http.MethodGet, "/api/v1/system/health", nil))
+	if rec403.Code != http.StatusForbidden {
+		t.Fatalf("ADMIN_LTMNU /api/v1/system/health status = %d, want 403", rec403.Code)
+	}
+
+	// 2. SUPER_ADMIN receives live status + latency_ms for all 5 services (DEGRADED since audit-notif returns 503)
+	currentRole = tenantctx.RoleSuperAdmin
+	rec200 := httptest.NewRecorder()
+	router.ServeHTTP(rec200, httptest.NewRequest(http.MethodGet, "/api/v1/system/health", nil))
+	if rec200.Code != http.StatusOK {
+		t.Fatalf("SUPER_ADMIN /api/v1/system/health status = %d, body = %s", rec200.Code, rec200.Body.String())
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Status           string                        `json:"status"`
+			HealthyCount     int                           `json:"healthy_count"`
+			TotalCount       int                           `json:"total_count"`
+			AverageLatencyMS int64                         `json:"average_latency_ms"`
+			RLSStatus        string                        `json:"rls_status"`
+			Services         []gateway.ServiceHealthStatus `json:"services"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec200.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode system health: %v", err)
+	}
+	if !resp.Success || resp.Data.Status != "DEGRADED" || resp.Data.TotalCount != 6 || resp.Data.HealthyCount != 5 || resp.Data.RLSStatus != "ACTIVE" || len(resp.Data.Services) != 6 {
+		t.Fatalf("unexpected system health payload: %+v", resp)
+	}
+	healthyCount, degradedCount := 0, 0
+	for _, svc := range resp.Data.Services {
+		if svc.ID == "" || svc.Name == "" || svc.Port == 0 {
+			t.Fatalf("incomplete service metadata: %+v", svc)
+		}
+		if svc.LatencyMS < 0 {
+			t.Fatalf("invalid negative latency for %s: %d", svc.ID, svc.LatencyMS)
+		}
+		switch svc.Status {
+		case "HEALTHY":
+			healthyCount++
+		case "DEGRADED":
+			degradedCount++
+		}
+	}
+	if healthyCount != 5 || degradedCount != 1 {
+		t.Fatalf("expected 5 HEALTHY and 1 DEGRADED, got healthy=%d degraded=%d (%+v)", healthyCount, degradedCount, resp.Data.Services)
+	}
+}

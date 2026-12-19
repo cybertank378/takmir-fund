@@ -19,6 +19,7 @@ import (
 	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/cache"
 	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/exporter"
 	grpcoutbound "github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/grpc"
+	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/kemenag"
 	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/postgres"
 	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/takmir"
 	"github.com/masjidfin/backend/services/reporting-service/internal/domain/entity"
@@ -47,6 +48,7 @@ type Handler struct {
 	tvCache      *cache.TVSummaryCache
 	tenantClient TenantLookup
 	mosqueClient takmir.MosqueLocationProvider
+	prayerClient kemenag.PrayerScheduleProvider
 	log          *slog.Logger
 }
 
@@ -65,6 +67,12 @@ func NewHandler(
 // WithMosqueClient attaches a TakmirDigital MosqueLocationProvider for lat/lng prayer time calculation.
 func (h *Handler) WithMosqueClient(mc takmir.MosqueLocationProvider) *Handler {
 	h.mosqueClient = mc
+	return h
+}
+
+// WithPrayerClient attaches a 3-Tier Kemenag RI PrayerScheduleProvider (SIHAT -> Bimas Islam -> Local Hisab).
+func (h *Handler) WithPrayerClient(pc kemenag.PrayerScheduleProvider) *Handler {
+	h.prayerClient = pc
 	return h
 }
 
@@ -95,8 +103,9 @@ func (h *Handler) Router(authMiddleware func(http.Handler) http.Handler, readine
 		r.Get("/status/{id}", h.GetReportJob)
 	})
 
-	// Public Mosque TV Display (cached in Redis).
+	// Public Mosque TV Display (cached in Redis) & standalone Kemenag RI prayer schedule.
 	r.Get("/api/v1/public/{slug}/tv-summary", h.PublicTVSummary)
+	r.Get("/api/v1/public/prayer-times", h.PublicPrayerTimes)
 
 	return r
 }
@@ -112,7 +121,7 @@ func (h *Handler) WeeklyFriday(w http.ResponseWriter, r *http.Request) {
 
 	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format"))) {
 	case "xlsx", "excel":
-		data, err := exporter.ExportWeeklyExcel("Laporan Keuangan Masjid (ISAK 35)", rep)
+		data, err := exporter.ExportWeeklyExcel(exporter.DefaultReportHeader, rep)
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, "EXPORT_ERROR", "Gagal membuat file Excel.")
 			return
@@ -123,7 +132,7 @@ func (h *Handler) WeeklyFriday(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 		return
 	case "pdf":
-		data, err := exporter.ExportWeeklyPDF("Laporan Keuangan Masjid (ISAK 35)", rep)
+		data, err := exporter.ExportWeeklyPDF(exporter.DefaultReportHeader, rep)
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, "EXPORT_ERROR", "Gagal membuat file PDF.")
 			return
@@ -310,9 +319,9 @@ func (h *Handler) PublicTVSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. Calculate Islamic Hijri date (with Islamic month name) & 5-daily prayer times (Kemenag RI)
+	// 2. Calculate Islamic Hijri date (with Islamic month name) & 5-daily prayer times (3-Tier Kemenag RI)
 	hijri := islamic.GregorianToHijri(nowLocal, parseHijriOffset(hijriOffsetRaw))
-	prayers := islamic.CalculatePrayerTimes(nowLocal, mosqueLoc.Latitude, mosqueLoc.Longitude, tzLoc, mosqueLoc.CoordinateSource)
+	prayers := h.resolvePrayerTimes(r.Context(), nowLocal, mosqueLoc, tzLoc)
 	friStart, friEnd, isFriday := islamic.WeeklyFridayWindow(nowLocal)
 
 	// 3. Query fund balances & weekly Friday financial report (RLS-scoped to tenant)
@@ -375,6 +384,59 @@ func (h *Handler) PublicTVSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Cache", "MISS")
 	writeSuccess(w, r, http.StatusOK, summary)
+}
+
+// PublicPrayerTimes serves standalone Kemenag RI prayer times + Hijri date for takmir-financial & public widgets.
+// Supports optional query parameters: ?slug=<slug>&date=YYYY-MM-DD&hijri_offset=0
+func (h *Handler) PublicPrayerTimes(w http.ResponseWriter, r *http.Request) {
+	mosqueLoc := takmir.MosqueLocation{
+		Latitude:         takmir.DefaultLatitude,
+		Longitude:        takmir.DefaultLongitude,
+		Timezone:         takmir.DefaultTimezone,
+		CoordinateSource: "DEFAULT_FALLBACK",
+	}
+
+	if slug := strings.TrimSpace(r.URL.Query().Get("slug")); slug != "" && h.tenantClient != nil {
+		if info, err := h.tenantClient.GetTenantBySlug(r.Context(), slug); err == nil && h.mosqueClient != nil {
+			mosqueLoc = h.mosqueClient.GetMosqueLocation(r.Context(), info.TenantID, info.Slug)
+		}
+	}
+
+	tzLoc := loadTimezoneLocation(mosqueLoc.Timezone)
+	nowLocal := time.Now().In(tzLoc)
+	if customDateRaw := strings.TrimSpace(r.URL.Query().Get("date")); customDateRaw != "" {
+		if parsed, err := time.ParseInLocation("2006-01-02", customDateRaw, tzLoc); err == nil {
+			nowLocal = parsed
+		}
+	}
+
+	hijri := islamic.GregorianToHijri(nowLocal, parseHijriOffset(r.URL.Query().Get("hijri_offset")))
+	prayers := h.resolvePrayerTimes(r.Context(), nowLocal, mosqueLoc, tzLoc)
+
+	writeSuccess(w, r, http.StatusOK, map[string]any{
+		"gregorian_date": nowLocal.Format("2006-01-02"),
+		"day_name_id":    islamic.IndonesianDayName(nowLocal),
+		"hijri_date":     hijri,
+		"prayer_times":   prayers,
+	})
+}
+
+func (h *Handler) resolvePrayerTimes(
+	ctx context.Context,
+	nowLocal time.Time,
+	mosqueLoc takmir.MosqueLocation,
+	tzLoc *time.Location,
+) islamic.PrayerTimes {
+	if h.prayerClient != nil {
+		return h.prayerClient.GetPrayerTimes(ctx, kemenag.PrayerQuery{
+			Date:             nowLocal,
+			Latitude:         mosqueLoc.Latitude,
+			Longitude:        mosqueLoc.Longitude,
+			Location:         tzLoc,
+			CoordinateSource: mosqueLoc.CoordinateSource,
+		})
+	}
+	return islamic.CalculatePrayerTimes(nowLocal, mosqueLoc.Latitude, mosqueLoc.Longitude, tzLoc, mosqueLoc.CoordinateSource)
 }
 
 func loadTimezoneLocation(tz string) *time.Location {

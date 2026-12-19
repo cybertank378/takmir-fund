@@ -1,6 +1,8 @@
-# MasjidFin SaaS — Backend Microservices (Golang)
+# TakmirAmanah (`takmir-fund`) — Backend Microservices (Golang)
 
-Platform SaaS Multi-Tenant untuk manajemen keuangan masjid dan musholla yang transparan, akuntabel, dan sesuai standar pelaporan entitas nirlaba **ISAK 35**.
+**TakmirAmanah** adalah platform SaaS Multi-Tenant untuk akuntabilitas dan transparansi manajemen keuangan masjid & musholla sesuai standar pelaporan entitas nirlaba **ISAK 35** dan pembukuan **Double-Entry Accounting**.
+
+> **Catatan Teknis:** Path Go module internal tetap dipertahankan pada `github.com/masjidfin/backend` dan subject NATS JetStream pada `masjidfin.*` demi kompatibilitas lintas-service tanpa breaking change.
 
 ---
 

@@ -22,6 +22,9 @@ x-common-env: &common-env
   TAKMIR_SESSION_COOKIE_NAME: ${TAKMIR_SESSION_COOKIE_NAME:-takmir_session}
   TENANT_IAM_GRPC_ADDR: tenant-iam-api:2006
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-masjidfin-jaeger:4317}
+  DEMO_MODE_ENABLED: ${DEMO_MODE_ENABLED:-false}
+  DEMO_SESSION_SECRET: ${DEMO_SESSION_SECRET:-}
+  DEMO_SESSION_TTL: ${DEMO_SESSION_TTL:-2h}
 
 services:
   api-gateway:
@@ -32,8 +35,13 @@ services:
         SERVICE: api-gateway
         CMD: api
     restart: unless-stopped
+    user: "10001:${DOCKER_GID:-0}"
+    group_add:
+      - "${DOCKER_GID:-0}"
     ports:
       - "127.0.0.1:${GATEWAY_PORT:-2000}:2000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       <<: *common-env
       GATEWAY_HTTP_ADDR: ":2000"
@@ -44,6 +52,8 @@ services:
       DONATION_HTTP_URL: http://donation-api:2003
       REPORTING_HTTP_URL: http://reporting-api:2004
       AUDIT_HTTP_URL: http://audit-notif-api:2005
+      DOCKER_CONTROL_ENABLED: ${DOCKER_CONTROL_ENABLED:-true}
+      DOCKER_SOCKET_PATH: ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}
     depends_on:
       redis:
         condition: service_healthy
@@ -85,6 +95,7 @@ services:
       TENANT_IAM_HTTP_ADDR: ":2001"
       TENANT_IAM_GRPC_ADDR: ":2006"
       TENANT_IAM_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/tenant_iam_db?sslmode=disable
+      TAKMIR_USER_DB_URL: ${TAKMIR_USER_DB_URL:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -216,6 +227,11 @@ services:
       <<: *common-env
       REPORTING_HTTP_ADDR: ":2004"
       REPORTING_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/reporting_db?sslmode=disable
+      KEMENAG_SIHAT_API_URL: ${KEMENAG_SIHAT_API_URL:-https://sihat.kemenag.go.id}
+      KEMENAG_SIHAT_API_TOKEN: ${KEMENAG_SIHAT_API_TOKEN:-}
+      KEMENAG_MYQURAN_API_URL: ${KEMENAG_MYQURAN_API_URL:-https://api.myquran.com/v3}
+      KEMENAG_DEFAULT_WILAYAH_BPS: ${KEMENAG_DEFAULT_WILAYAH_BPS:-3671}
+      KEMENAG_DEFAULT_CITY_ID: ${KEMENAG_DEFAULT_CITY_ID:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -285,6 +301,29 @@ services:
         condition: service_healthy
     networks:
       - saas-db-network
+
+  tailscale:
+    image: tailscale/tailscale:latest
+    hostname: ${TS_HOSTNAME:-takmir-amanah-backend}
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: ${TS_HOSTNAME:-takmir-amanah-backend}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: ${TS_USERSPACE:-false}
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:---ssh}
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    networks:
+      - saas-network
+      - saas-db-network
+
+volumes:
+  tailscale_state:
 
 networks:
   saas-network:

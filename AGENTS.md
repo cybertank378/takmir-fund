@@ -1,11 +1,12 @@
 # AGENTS.md (Panduan Utama AI Coding Agent)
 
-Dokumen ini adalah sumber kebenaran operasional bagi setiap AI Agent (Claude, Gemini, Cursor, Copilot, dll.) yang bekerja pada repositori **Backend Golang Microservices — SaaS Manajemen Keuangan Masjid & Musholla**.
+Dokumen ini adalah sumber kebenaran operasional bagi setiap AI Agent (Claude, Gemini, Cursor, Copilot, dll.) yang bekerja pada repositori **TakmirAmanah (`takmir-fund`) — Backend Golang Microservices SaaS Akuntabilitas & Transparansi Keuangan Masjid & Musholla**.
 
 ---
 
 ## 1. Konteks Proyek
-- **Domain:** SaaS Multi-Tenant Manajemen Keuangan Masjid/Musholla berbasis standar pelaporan entitas nirlaba **ISAK 35** (Pemisahan Dana Terikat & Tidak Terikat) dan pembukuan **Double-Entry Accounting**.
+- **Produk & Domain:** **TakmirAmanah (`takmir-fund`)** — SaaS Multi-Tenant Manajemen Keuangan Masjid/Musholla berbasis standar pelaporan entitas nirlaba **ISAK 35** (Pemisahan Dana Terikat & Tidak Terikat) dan pembukuan **Double-Entry Accounting**.
+- **Kompatibilitas Internal:** Path Go module `github.com/masjidfin/backend` dan subject/stream NATS JetStream (`masjidfin.*`) tetap dipertahankan agar tidak memicu breaking change.
 - **Backend Stack:** Go 1.23+, PostgreSQL 16 (Row-Level Security), NATS JetStream (Event Bus), gRPC + Protobuf (Internal RPC), REST/HTTP (via Chi/Echo di API Gateway & BFF), Redis (Cache/Rate Limit/Idempotency).
 - **Frontend Stack (Repo Terpisah):** Next.js App Router (TypeScript) dengan Hexagonal Architecture + DDD.
 

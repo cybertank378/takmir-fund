@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 
 	"github.com/masjidfin/backend/pkg/database"
@@ -19,7 +20,9 @@ import (
 	"github.com/masjidfin/backend/pkg/telemetry"
 	grpcadapter "github.com/masjidfin/backend/services/tenant-iam-service/internal/adapter/inbound/grpc"
 	httpadapter "github.com/masjidfin/backend/services/tenant-iam-service/internal/adapter/inbound/http"
+	"github.com/masjidfin/backend/services/tenant-iam-service/internal/adapter/outbound/cache"
 	"github.com/masjidfin/backend/services/tenant-iam-service/internal/adapter/outbound/postgres"
+	"github.com/masjidfin/backend/services/tenant-iam-service/internal/adapter/outbound/takmir"
 	"github.com/masjidfin/backend/services/tenant-iam-service/internal/application/usecase"
 	"github.com/masjidfin/backend/services/tenant-iam-service/internal/config"
 )
@@ -45,16 +48,41 @@ func main() {
 	}
 	defer pool.Close()
 
+	var takmirPool *pgxpool.Pool
+	if cfg.TakmirUserDBURL != "" {
+		tp, tpErr := database.NewPool(ctx, database.Config{DSN: cfg.TakmirUserDBURL, MaxConns: 5, MinConns: 1})
+		if tpErr != nil {
+			log.Warn("failed to connect db_takmir read-only pool, falling back to TakmirDigital HTTP API", slog.String("error", tpErr.Error()))
+		} else {
+			takmirPool = tp
+			defer takmirPool.Close()
+		}
+	}
+
 	txMgr := database.NewTxManagerFromPool(pool)
 	repo := postgres.NewTenantRepository(txMgr)
-	uc := usecase.NewTenantUseCase(repo)
+	dirClient := takmir.NewDirectoryClient(cfg.TakmirAuthAPIURL, 2*time.Minute)
+	masterReader := takmir.NewDirectoryReader(takmirPool, cfg.TakmirAuthAPIURL, 5*time.Minute)
+	slugInvalidator := cache.NewRedisSlugInvalidator(cfg.RedisAddr, cfg.RedisPassword)
+	uc := usecase.NewTenantUseCase(repo).
+		WithDirectoryClient(dirClient).
+		WithMasterReader(masterReader).
+		WithCacheInvalidator(slugInvalidator).
+		WithDemoConfig(usecase.DemoConfig{
+			Enabled:    cfg.DemoModeEnabled,
+			Secret:     cfg.DemoSessionSecret,
+			TTL:        cfg.DemoSessionTTL,
+			CookieName: cfg.SessionCookieName,
+		})
 
 	authMW, err := middleware.NewTakmirAuth(middleware.TakmirAuthConfig{
-		BaseURL:    cfg.TakmirAuthAPIURL,
-		CookieName: cfg.SessionCookieName,
-		Cache:      middleware.NewMemorySessionCache(),
-		CacheTTL:   cfg.SessionCacheTTL,
-		Logger:     log,
+		BaseURL:           cfg.TakmirAuthAPIURL,
+		CookieName:        cfg.SessionCookieName,
+		Cache:             middleware.NewMemorySessionCache(),
+		CacheTTL:          cfg.SessionCacheTTL,
+		Logger:            log,
+		DemoModeEnabled:   cfg.DemoModeEnabled,
+		DemoSessionSecret: cfg.DemoSessionSecret,
 	})
 	if err != nil {
 		log.Error("failed to initialize TakmirDigital auth middleware", slog.String("error", err.Error()))

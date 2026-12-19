@@ -20,7 +20,19 @@ const (
 	keyUserID
 	keyRole
 	keyRequestID
+	keyActorProfile
 )
+
+// ActorProfile holds the authenticated actor's identity metadata propagated from TakmirDigital.
+type ActorProfile struct {
+	ID       uuid.UUID
+	Name     string
+	Email    string
+	Username string
+	Phone    string
+	Role     string
+	MosqueID *uuid.UUID
+}
 
 // WithTenantID returns a copy of ctx carrying the tenant (mosque) UUID.
 func WithTenantID(ctx context.Context, tenantID uuid.UUID) context.Context {
@@ -104,4 +116,25 @@ func RequestID(ctx context.Context) (string, bool) {
 		return "", false
 	}
 	return reqID, true
+}
+
+// WithActorProfile returns a copy of ctx carrying the full authenticated actor profile.
+func WithActorProfile(ctx context.Context, profile ActorProfile) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, keyActorProfile, profile)
+}
+
+// ActorProfileFromContext extracts the authenticated ActorProfile from ctx.
+// It returns (ActorProfile{}, false) if ctx is nil, absent, or has uuid.Nil ID.
+func ActorProfileFromContext(ctx context.Context) (ActorProfile, bool) {
+	if ctx == nil {
+		return ActorProfile{}, false
+	}
+	p, ok := ctx.Value(keyActorProfile).(ActorProfile)
+	if !ok || p.ID == uuid.Nil {
+		return ActorProfile{}, false
+	}
+	return p, true
 }

@@ -32,4 +32,22 @@ type TenantRepository interface {
 
 	// UpsertMember creates or updates a finance role assignment for a user in the tenant in ctx.
 	UpsertMember(ctx context.Context, member entity.FinanceMember) (*entity.FinanceMember, error)
+
+	// ListTenants returns a paginated list of tenants across the platform (SUPER_ADMIN only).
+	ListTenants(ctx context.Context, filter entity.TenantListFilter) (*entity.TenantListResult, error)
+
+	// GetTenantByID returns a single tenant configuration by tenant UUID (enforces RLS via tenantID).
+	GetTenantByID(ctx context.Context, tenantID uuid.UUID) (*entity.TenantConfig, error)
+
+	// UpdateTenantStatus updates a tenant's operational status (ACTIVE / SUSPENDED / PENDING).
+	UpdateTenantStatus(ctx context.Context, tenantID uuid.UUID, status entity.TenantStatus) (*entity.TenantConfig, error)
+
+	// UpsertMosqueMetadata idempotently syncs master mosque metadata from TakmirDigital into tenant_configs.
+	UpsertMosqueMetadata(ctx context.Context, meta entity.MosqueMetadata) (*entity.TenantConfig, error)
+
+	// GetAdoptionStats aggregates non-financial mosque/musholla adoption statistics by region.
+	GetAdoptionStats(ctx context.Context) ([]entity.RegionAdoptionStat, error)
+
+	// CreateSubscriptionUpgradeRequest records a tenant's plan upgrade request and writes an outbox event.
+	CreateSubscriptionUpgradeRequest(ctx context.Context, req entity.SubscriptionUpgradeRequest, eventPayload []byte) (*entity.SubscriptionUpgradeRequest, error)
 }

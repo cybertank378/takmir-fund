@@ -17,6 +17,7 @@ import (
 	httpadapter "github.com/masjidfin/backend/services/reporting-service/internal/adapter/inbound/http"
 	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/cache"
 	grpcoutbound "github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/grpc"
+	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/kemenag"
 	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/postgres"
 	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/takmir"
 	"github.com/masjidfin/backend/services/reporting-service/internal/config"
@@ -54,11 +55,13 @@ func main() {
 	defer func() { _ = tenantClient.Close() }()
 
 	authMW, err := middleware.NewTakmirAuth(middleware.TakmirAuthConfig{
-		BaseURL:    cfg.TakmirAuthAPIURL,
-		CookieName: cfg.SessionCookieName,
-		Cache:      middleware.NewMemorySessionCache(),
-		CacheTTL:   30 * time.Second,
-		Logger:     log,
+		BaseURL:           cfg.TakmirAuthAPIURL,
+		CookieName:        cfg.SessionCookieName,
+		Cache:             middleware.NewMemorySessionCache(),
+		CacheTTL:          30 * time.Second,
+		Logger:            log,
+		DemoModeEnabled:   cfg.DemoModeEnabled,
+		DemoSessionSecret: cfg.DemoSessionSecret,
 	})
 	if err != nil {
 		log.Error("failed to init auth middleware", slog.String("error", err.Error()))
@@ -67,10 +70,25 @@ func main() {
 
 	repo := postgres.NewReportRepository(database.NewTxManagerFromPool(pool))
 	mosqueClient := takmir.NewMosqueClient(cfg.TakmirAuthAPIURL, 15*time.Minute)
+	prayerClient := kemenag.NewPrayerClient(kemenag.Config{
+		SIHATAPIURL:       cfg.KemenagSIHATAPIURL,
+		SIHATAPIToken:     cfg.KemenagSIHATAPIToken,
+		MyQuranAPIURL:     cfg.KemenagMyQuranAPIURL,
+		DefaultWilayahBPS: cfg.KemenagDefaultWilayahBPS,
+		DefaultCityID:     cfg.KemenagDefaultCityID,
+		RedisAddr:         cfg.RedisAddr,
+		RedisPassword:     cfg.RedisPassword,
+		CacheTTL:          24 * time.Hour,
+		HTTPTimeout:       3 * time.Second,
+		Logger:            log,
+	})
+	defer func() { _ = prayerClient.Close() }()
+
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpadapter.NewHandler(repo, tvCache, tenantClient, log).
 			WithMosqueClient(mosqueClient).
+			WithPrayerClient(prayerClient).
 			Router(
 			authMW.Middleware,
 			telemetry.ReadinessCheck{Name: "postgres", Check: pool.Ping},

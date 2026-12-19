@@ -44,22 +44,31 @@ type HijriDate struct {
 	RamadanDay int    `json:"ramadan_day"` // 1..30 during Ramadan, 0 otherwise
 }
 
-// PrayerTimes holds the 5 obligatory daily prayer times (plus Imsak & Terbit)
-// calculated astronomically from a mosque's latitude & longitude using Kemenag RI parameters.
+const (
+	ScheduleSourceSIHATOfficial = "SIHAT_KEMENAG_OFFICIAL"
+	ScheduleSourceBimasIslam    = "BIMAS_ISLAM_KEMENAG"
+	ScheduleSourceHisabLocal    = "HISAB_KEMENAG_LOCAL"
+)
+
+// PrayerTimes holds the 5 obligatory daily prayer times (plus Imsak, Terbit & Dhuha)
+// from Kemenag RI official/mirror APIs or local astronomical calculation.
 type PrayerTimes struct {
 	Date             string  `json:"date"`
 	Timezone         string  `json:"timezone"`
 	Latitude         float64 `json:"latitude"`
 	Longitude        float64 `json:"longitude"`
 	CoordinateSource string  `json:"coordinate_source"` // TAKMIR_DIGITAL_API | DEFAULT_FALLBACK
-	Method           string  `json:"method"`            // KEMENAG_RI
-	Imsak            string  `json:"imsak"`             // HH:MM (Subuh - 10m)
-	Subuh            string  `json:"subuh"`             // HH:MM (Fajr 20°)
-	Terbit           string  `json:"terbit"`            // HH:MM (Sunrise)
-	Dzuhur           string  `json:"dzuhur"`            // HH:MM (Solar noon + ihtiyat)
-	Ashar            string  `json:"ashar"`             // HH:MM (Syafi'i shadow=1 + ihtiyat)
-	Maghrib          string  `json:"maghrib"`           // HH:MM (Sunset + ihtiyat)
-	Isya             string  `json:"isya"`              // HH:MM (Isha 18° + ihtiyat)
+	RegionName       string  `json:"region_name"`
+	ScheduleSource   string  `json:"schedule_source"` // SIHAT_KEMENAG_OFFICIAL | BIMAS_ISLAM_KEMENAG | HISAB_KEMENAG_LOCAL
+	Method           string  `json:"method"`          // KEMENAG_RI
+	Imsak            string  `json:"imsak"`           // HH:MM (Subuh - 10m)
+	Subuh            string  `json:"subuh"`           // HH:MM (Fajr 20°)
+	Terbit           string  `json:"terbit"`          // HH:MM (Sunrise)
+	Dhuha            string  `json:"dhuha"`           // HH:MM (Terbit + 28m)
+	Dzuhur           string  `json:"dzuhur"`          // HH:MM (Solar noon + ihtiyat)
+	Ashar            string  `json:"ashar"`           // HH:MM (Syafi'i shadow=1 + ihtiyat)
+	Maghrib          string  `json:"maghrib"`         // HH:MM (Sunset + ihtiyat)
+	Isya             string  `json:"isya"`            // HH:MM (Isha 18° + ihtiyat)
 }
 
 // GregorianToHijri converts a Gregorian date to a HijriDate using the Kuwaiti tabular astronomical algorithm.
@@ -161,6 +170,7 @@ func CalculatePrayerTimes(date time.Time, lat, lng float64, loc *time.Location, 
 	const ihtiyat = 2.0 / 60.0
 	subuhH := dhuhrHours - fajrHA + ihtiyat
 	terbitH := dhuhrHours - sunriseHA
+	dhuhaH := terbitH + (28.0 / 60.0)
 	dzuhurH := dhuhrHours + ihtiyat
 	asharH := dhuhrHours + asrHA + ihtiyat
 	maghribH := dhuhrHours + sunriseHA + ihtiyat
@@ -177,10 +187,13 @@ func CalculatePrayerTimes(date time.Time, lat, lng float64, loc *time.Location, 
 		Latitude:         math.Round(lat*1e6) / 1e6,
 		Longitude:        math.Round(lng*1e6) / 1e6,
 		CoordinateSource: coordSource,
+		RegionName:       "Kota Tangerang",
+		ScheduleSource:   ScheduleSourceHisabLocal,
 		Method:           "KEMENAG_RI",
 		Imsak:            formatClockHours(imsakH),
 		Subuh:            formatClockHours(subuhH),
 		Terbit:           formatClockHours(terbitH),
+		Dhuha:            formatClockHours(dhuhaH),
 		Dzuhur:           formatClockHours(dzuhurH),
 		Ashar:            formatClockHours(asharH),
 		Maghrib:          formatClockHours(maghribH),

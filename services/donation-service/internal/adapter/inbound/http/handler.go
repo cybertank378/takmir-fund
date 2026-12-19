@@ -46,13 +46,16 @@ func (h *Handler) Router(authMiddleware func(http.Handler) http.Handler, readine
 		writeSuccess(w, r, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Authenticated campaign management endpoints (DKM / TakmirDigital session).
+	// Authenticated campaign, receipt & recurring pledge endpoints (DKM / TakmirDigital session).
 	r.Route("/api/v1/donations", func(r chi.Router) {
 		if authMiddleware != nil {
 			r.Use(authMiddleware)
 		}
 		r.Post("/campaigns", h.CreateCampaign)
 		r.Get("/campaigns", h.ListCampaigns)
+		r.Get("/pledges", h.ListPledges)
+		r.Post("/pledges", h.CreatePledge)
+		r.Get("/{id}/receipt", h.GetDonationReceipt)
 	})
 
 	// Public donor endpoints (no login required, tenant resolved by mosque slug).
@@ -113,6 +116,93 @@ func (h *Handler) ListCampaigns(w http.ResponseWriter, r *http.Request) {
 		items = []entity.Campaign{}
 	}
 	writeSuccess(w, r, http.StatusOK, items)
+}
+
+func (h *Handler) GetDonationReceipt(w http.ResponseWriter, r *http.Request) {
+	donationID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil || donationID == uuid.Nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_UUID", "ID donasi tidak valid.")
+		return
+	}
+	receipt, err := h.uc.GetDonationReceipt(r.Context(), donationID)
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, receipt)
+}
+
+func (h *Handler) ListPledges(w http.ResponseWriter, r *http.Request) {
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	pledges, err := h.uc.ListPledges(r.Context(), status)
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	if pledges == nil {
+		pledges = []entity.DonationPledge{}
+	}
+	writeSuccess(w, r, http.StatusOK, pledges)
+}
+
+type createPledgeRequest struct {
+	FundID      string  `json:"fund_id"`
+	CampaignID  *string `json:"campaign_id"`
+	DonorName   string  `json:"donor_name"`
+	DonorPhone  *string `json:"donor_phone"`
+	DonorEmail  *string `json:"donor_email"`
+	Amount      int64   `json:"amount"`
+	Frequency   string  `json:"frequency"`
+	NextDueDate string  `json:"next_due_date"`
+	Notes       string  `json:"notes"`
+}
+
+func (h *Handler) CreatePledge(w http.ResponseWriter, r *http.Request) {
+	var req createPledgeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_JSON", "Format JSON tidak valid.")
+		return
+	}
+	fundID, err := uuid.Parse(req.FundID)
+	if err != nil || fundID == uuid.Nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_UUID", "fund_id tidak valid.")
+		return
+	}
+	var campaignID *uuid.UUID
+	if req.CampaignID != nil && strings.TrimSpace(*req.CampaignID) != "" {
+		id, err := uuid.Parse(strings.TrimSpace(*req.CampaignID))
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, "INVALID_UUID", "campaign_id tidak valid.")
+			return
+		}
+		campaignID = &id
+	}
+	var nextDue time.Time
+	if raw := strings.TrimSpace(req.NextDueDate); raw != "" {
+		t, err := time.Parse("2006-01-02", raw)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, "INVALID_DATE", "Format next_due_date harus YYYY-MM-DD.")
+			return
+		}
+		nextDue = t
+	}
+	pledge, err := h.uc.CreatePledge(r.Context(), usecase.CreatePledgeInput{
+		IdempotencyKey: strings.TrimSpace(r.Header.Get(headerIdempotencyKey)),
+		FundID:         fundID,
+		CampaignID:     campaignID,
+		DonorName:      req.DonorName,
+		DonorPhone:     req.DonorPhone,
+		DonorEmail:     req.DonorEmail,
+		Amount:         req.Amount,
+		Frequency:      entity.PledgeFrequency(req.Frequency),
+		NextDueDate:    nextDue,
+		Notes:          req.Notes,
+	})
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusCreated, pledge)
 }
 
 func (h *Handler) ListPublicCampaigns(w http.ResponseWriter, r *http.Request) {
@@ -227,9 +317,9 @@ func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error)
 		writeError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, domain.ErrSlugAlreadyUsed):
 		writeError(w, r, http.StatusConflict, "SLUG_ALREADY_USED", "Slug kampanye sudah digunakan.")
-	case errors.Is(err, domain.ErrInvalidStateTransition):
-		writeError(w, r, http.StatusConflict, "INVALID_STATE_TRANSITION", "Transisi status donasi tidak valid; membutuhkan rekonsiliasi manual.")
-	case errors.Is(err, domain.ErrInvalidAmount), errors.Is(err, domain.ErrInvalidSlug), errors.Is(err, domain.ErrCampaignInactive), errors.Is(err, domain.ErrInvalidExternalID), errors.Is(err, domain.ErrUnsupportedProvider):
+	case errors.Is(err, domain.ErrInvalidStateTransition), errors.Is(err, domain.ErrDonationNotPaid):
+		writeError(w, r, http.StatusConflict, "INVALID_STATE_TRANSITION", err.Error())
+	case errors.Is(err, domain.ErrInvalidAmount), errors.Is(err, domain.ErrInvalidSlug), errors.Is(err, domain.ErrCampaignInactive), errors.Is(err, domain.ErrInvalidExternalID), errors.Is(err, domain.ErrUnsupportedProvider), errors.Is(err, domain.ErrInvalidPledgeInput):
 		writeError(w, r, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 	case errors.Is(err, domain.ErrForbiddenRole), errors.Is(err, domain.ErrTenantSuspended):
 		writeError(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())

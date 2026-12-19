@@ -28,6 +28,19 @@ type CreateCampaignInput struct {
 	EndAt        *time.Time
 }
 
+type CreatePledgeInput struct {
+	IdempotencyKey string
+	FundID         uuid.UUID
+	CampaignID     *uuid.UUID
+	DonorName      string
+	DonorPhone     *string
+	DonorEmail     *string
+	Amount         int64
+	Frequency      entity.PledgeFrequency
+	NextDueDate    time.Time
+	Notes          string
+}
+
 type InitiateDonationInput struct {
 	TenantSlug     string
 	IdempotencyKey string
@@ -224,6 +237,132 @@ func (uc *DonationUseCase) HandlePaymentWebhook(
 		AdminFee:        ev.AdminFee,
 		RawPayload:      ev.RawPayload,
 		OutboxEventType: EventDonationPaid,
+	})
+}
+
+// GetDonationReceipt returns the official digital receipt payload for a donation (RLS-enforced).
+func (uc *DonationUseCase) GetDonationReceipt(ctx context.Context, donationID uuid.UUID) (*entity.DonationReceipt, error) {
+	if _, ok := tenantctx.TenantID(ctx); !ok {
+		return nil, domain.ErrMissingTenantID
+	}
+	if donationID == uuid.Nil {
+		return nil, domain.ErrDonationNotFound
+	}
+	don, campaignTitle, err := uc.repo.GetDonationByID(ctx, donationID)
+	if err != nil {
+		return nil, err
+	}
+	if don.Status != entity.DonationPaid {
+		return nil, domain.ErrDonationNotPaid
+	}
+	donorName := don.DonorName
+	if don.IsAnonymous || strings.TrimSpace(donorName) == "" {
+		donorName = "Hamba Allah"
+	}
+	netAmount := don.Amount - don.AdminFee
+	if netAmount < 0 {
+		netAmount = 0
+	}
+	ts := don.CreatedAt
+	if don.PaidAt != nil {
+		ts = *don.PaidAt
+	}
+	idStr := strings.ReplaceAll(don.ID.String(), "-", "")
+	shortCode := strings.ToUpper(idStr[len(idStr)-8:])
+
+	return &entity.DonationReceipt{
+		ReceiptNumber:    fmt.Sprintf("KWT-%s-%s", ts.UTC().Format("20060102"), shortCode),
+		DonationID:       don.ID,
+		TenantID:         don.TenantID,
+		CampaignID:       don.CampaignID,
+		CampaignTitle:    campaignTitle,
+		FundID:           don.FundID,
+		DonorName:        donorName,
+		IsAnonymous:      don.IsAnonymous,
+		Amount:           don.Amount,
+		AdminFee:         don.AdminFee,
+		NetAmount:        netAmount,
+		PaymentMethod:    don.PaymentMethod,
+		PaymentProvider:  don.PaymentProvider,
+		Status:           don.Status,
+		PaidAt:           don.PaidAt,
+		IssuedAt:         time.Now().UTC(),
+		VerificationCode: don.ExternalID,
+	}, nil
+}
+
+// ListPledges returns recurring donation pledges for the current tenant.
+func (uc *DonationUseCase) ListPledges(ctx context.Context, status string) ([]entity.DonationPledge, error) {
+	if _, ok := tenantctx.TenantID(ctx); !ok {
+		return nil, domain.ErrMissingTenantID
+	}
+	st := strings.ToUpper(strings.TrimSpace(status))
+	if st != "" && st != string(entity.PledgeActive) && st != string(entity.PledgePaused) &&
+		st != string(entity.PledgeCompleted) && st != string(entity.PledgeCanceled) {
+		return nil, domain.ErrInvalidPledgeInput
+	}
+	return uc.repo.ListPledges(ctx, st)
+}
+
+// CreatePledge creates a recurring donation pledge (weekly/monthly/yearly, int64 Rupiah).
+func (uc *DonationUseCase) CreatePledge(ctx context.Context, in CreatePledgeInput) (*entity.DonationPledge, error) {
+	tenantID, err := uc.requireWriterRole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if in.FundID == uuid.Nil {
+		return nil, domain.ErrInvalidPledgeInput
+	}
+	if in.Amount <= 0 {
+		return nil, domain.ErrInvalidAmount
+	}
+	donorName := strings.TrimSpace(in.DonorName)
+	if donorName == "" {
+		return nil, domain.ErrInvalidPledgeInput
+	}
+	freq := entity.PledgeFrequency(strings.ToUpper(strings.TrimSpace(string(in.Frequency))))
+	if !freq.IsValid() {
+		return nil, domain.ErrInvalidPledgeInput
+	}
+	nextDue := in.NextDueDate
+	if nextDue.IsZero() {
+		now := time.Now().UTC()
+		switch freq {
+		case entity.PledgeWeekly:
+			nextDue = now.AddDate(0, 0, 7)
+		case entity.PledgeMonthly:
+			nextDue = now.AddDate(0, 1, 0)
+		case entity.PledgeYearly:
+			nextDue = now.AddDate(1, 0, 0)
+		}
+	}
+	nextDue = time.Date(nextDue.Year(), nextDue.Month(), nextDue.Day(), 0, 0, 0, 0, time.UTC)
+
+	var idemPtr *string
+	if k := strings.TrimSpace(in.IdempotencyKey); k != "" {
+		idemPtr = &k
+	}
+	var createdBy *uuid.UUID
+	if uid, ok := tenantctx.UserID(ctx); ok && uid != uuid.Nil {
+		u := uid
+		createdBy = &u
+	}
+
+	return uc.repo.CreatePledge(ctx, entity.DonationPledge{
+		ID:             uuid.Must(uuid.NewV7()),
+		TenantID:       tenantID,
+		FundID:         in.FundID,
+		CampaignID:     in.CampaignID,
+		IdempotencyKey: idemPtr,
+		DonorName:      donorName,
+		DonorPhone:     in.DonorPhone,
+		DonorEmail:     in.DonorEmail,
+		Amount:         in.Amount,
+		Frequency:      freq,
+		NextDueDate:    nextDue,
+		Status:         entity.PledgeActive,
+		Notes:          strings.TrimSpace(in.Notes),
+		CreatedBy:      createdBy,
 	})
 }
 
