@@ -411,10 +411,13 @@ func TestEnrichedProfileRBACAndPublicDirectory(t *testing.T) {
 	if err := json.Unmarshal(recMe.Body.Bytes(), &meResp); err != nil {
 		t.Fatalf("decode me: %v", err)
 	}
-	if meResp.Data.LTMNUCode != "T1-36.71.01.1001-M-00001" || meResp.Data.MosqueName != "Masjid Agung Al-Ikhlas (Demo)" ||
-		meResp.Data.DistrictName != "Tangerang" || meResp.Data.SubDistrictName != "Sukarasa" ||
+	if meResp.Data.LTMNUCode != "LTMNU-MA-T2 367101100100001" || meResp.Data.MosqueName != "Masjid Agung Al-Ikhlas (Demo)" ||
+		meResp.Data.DistrictCode != "367101" || meResp.Data.DistrictName != "Tangerang" ||
+		meResp.Data.SubDistrictCode != "3671011001" || meResp.Data.SubDistrictName != "Sukarasa" ||
 		!meResp.Data.SimasRegistered || meResp.Data.VerificationStatus != "TERVERIFIKASI" ||
-		meResp.Data.CompletionPercentage != 100 {
+		meResp.Data.CompletionPercentage != 100 || meResp.Data.LTMNUTier != "T2" ||
+		!meResp.Data.QREligible || meResp.Data.PublicProfileURL != "https://takmirdigital.ltmnukotatangerang.com/profil/LTMNU-MA-T2%20367101100100001" ||
+		meResp.Data.VerifiedAt == nil || meResp.Data.PublishedAt == nil {
 		t.Fatalf("unexpected enriched demo profile: %+v", meResp.Data)
 	}
 
@@ -470,7 +473,9 @@ func TestEnrichedProfileRBACAndPublicDirectory(t *testing.T) {
 	if err := json.Unmarshal(recDir.Body.Bytes(), &dirResp); err != nil {
 		t.Fatalf("decode public directory: %v", err)
 	}
-	if len(dirResp.Data.Items) != 1 || dirResp.Data.Items[0].Slug != "masjid-cibodas" || !dirResp.Data.Items[0].PublicTransparencyEnabled {
+	if len(dirResp.Data.Items) != 1 || dirResp.Data.Items[0].Slug != "masjid-cibodas" ||
+		!dirResp.Data.Items[0].PublicTransparencyEnabled || !dirResp.Data.Items[0].QREligible ||
+		dirResp.Data.Items[0].LTMNUTier != "T2" || dirResp.Data.Items[0].PublicProfileURL == "" {
 		t.Fatalf("unexpected public directory items: %+v", dirResp.Data)
 	}
 }

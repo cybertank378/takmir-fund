@@ -79,12 +79,28 @@ type TenantUseCase struct {
 	directoryClient  takmir.DirectoryClient
 	masterReader     takmir.MasterMosqueReader
 	cacheInvalidator SlugCacheInvalidator
+	publicBaseURL    string
 	demoCfg          DemoConfig
 }
 
 // NewTenantUseCase constructs a TenantUseCase.
 func NewTenantUseCase(repo port.TenantRepository) *TenantUseCase {
-	return &TenantUseCase{repo: repo}
+	return &TenantUseCase{repo: repo, publicBaseURL: entity.DefaultTakmirDigitalPublicURL}
+}
+
+// WithPublicBaseURL sets the TakmirDigital public base URL used to build official QR profile links.
+func (uc *TenantUseCase) WithPublicBaseURL(baseURL string) *TenantUseCase {
+	if trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/"); trimmed != "" {
+		uc.publicBaseURL = trimmed
+	}
+	return uc
+}
+
+func (uc *TenantUseCase) resolvedPublicBaseURL() string {
+	if strings.TrimSpace(uc.publicBaseURL) != "" {
+		return uc.publicBaseURL
+	}
+	return entity.DefaultTakmirDigitalPublicURL
 }
 
 // WithDirectoryClient attaches a TakmirDigital DirectoryClient for syncing master mosque data.
@@ -377,6 +393,7 @@ func (uc *TenantUseCase) ListPublicDirectory(ctx context.Context, filter entity.
 
 	items := make([]entity.PublicDirectoryItem, 0, len(masterList))
 	for _, mp := range masterList {
+		qrEligible, publicURL := entity.ResolveMosqueQRMetadata(uc.resolvedPublicBaseURL(), mp.LTMNUCode, mp.VerificationStatus)
 		item := entity.PublicDirectoryItem{
 			TenantID:           mp.MosqueID,
 			LTMNUCode:          mp.LTMNUCode,
@@ -400,6 +417,11 @@ func (uc *TenantUseCase) ListPublicDirectory(ctx context.Context, filter entity.
 			KeNUanIdentity:     mp.KeNUanIdentity,
 			VerificationStatus: mp.VerificationStatus,
 			PublicationStatus:  mp.PublicationStatus,
+			VerifiedAt:         mp.VerifiedAt,
+			PublishedAt:        mp.PublishedAt,
+			LTMNUTier:          entity.ParseLTMNUTier(mp.LTMNUCode, mp.VerificationStatus, mp.PublicationStatus),
+			QREligible:         qrEligible,
+			PublicProfileURL:   publicURL,
 		}
 		if tc, ok := tenantByID[mp.MosqueID]; ok {
 			item.Slug = tc.Slug
@@ -531,6 +553,8 @@ func (uc *TenantUseCase) enrichProfile(
 		out.CompletionPercentage = mp.CompletionPercentage
 		out.VerificationStatus = mp.VerificationStatus
 		out.PublicationStatus = mp.PublicationStatus
+		out.VerifiedAt = mp.VerifiedAt
+		out.PublishedAt = mp.PublishedAt
 		if mp.DistrictName != "" {
 			if mp.SubDistrictName != "" {
 				out.Region = mp.SubDistrictName + ", " + mp.DistrictName
@@ -539,6 +563,9 @@ func (uc *TenantUseCase) enrichProfile(
 			}
 		}
 	}
+
+	out.LTMNUTier = entity.ParseLTMNUTier(out.LTMNUCode, out.VerificationStatus, out.PublicationStatus)
+	out.QREligible, out.PublicProfileURL = entity.ResolveMosqueQRMetadata(uc.resolvedPublicBaseURL(), out.LTMNUCode, out.VerificationStatus)
 
 	return out
 }

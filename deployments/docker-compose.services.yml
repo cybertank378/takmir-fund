@@ -95,6 +95,7 @@ services:
       TENANT_IAM_HTTP_ADDR: ":2001"
       TENANT_IAM_GRPC_ADDR: ":2006"
       TENANT_IAM_DB_URL: postgresql://${POSTGRES_APP_USER:-app_user}:${POSTGRES_APP_PASSWORD:-app_password}@saas-pgbouncer:5432/tenant_iam_db?sslmode=disable
+      TAKMIR_DIGITAL_PUBLIC_URL: ${TAKMIR_DIGITAL_PUBLIC_URL:-https://takmirdigital.ltmnukotatangerang.com}
       TAKMIR_USER_DB_URL: ${TAKMIR_USER_DB_URL:-}
     depends_on:
       redis:

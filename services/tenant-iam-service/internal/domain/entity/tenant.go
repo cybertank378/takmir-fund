@@ -2,6 +2,8 @@ package entity
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -50,7 +52,40 @@ func (s TenantStatus) IsValid() bool {
 	}
 }
 
-var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+var (
+	slugPattern      = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	ltmnuTierPattern = regexp.MustCompile(`(?i)^LTMNU-(?:MA|MU)-(T[123])(?:\b|\s|-)`)
+)
+
+const DefaultTakmirDigitalPublicURL = "https://takmirdigital.ltmnukotatangerang.com"
+
+// ParseLTMNUTier extracts T1, T2, or T3 from an official LTMNU registration code
+// (`LTMNU-<MA|MU>-<T1|T2|T3> <WILAYAH><URUT>`). For legacy codes without an explicit tier segment,
+// it returns "T2" when both TERVERIFIKASI and DISETUJUI, otherwise "T1".
+func ParseLTMNUTier(ltmnuCode, verificationStatus, publicationStatus string) string {
+	if matches := ltmnuTierPattern.FindStringSubmatch(strings.TrimSpace(ltmnuCode)); len(matches) == 2 {
+		return strings.ToUpper(matches[1])
+	}
+	if strings.EqualFold(strings.TrimSpace(verificationStatus), "TERVERIFIKASI") &&
+		strings.EqualFold(strings.TrimSpace(publicationStatus), "DISETUJUI") {
+		return "T2"
+	}
+	return "T1"
+}
+
+// ResolveMosqueQRMetadata determines whether a mosque/musholla is eligible for an official LTMNU QR Code
+// (only when verification_status == "TERVERIFIKASI" and ltmnu_code is non-empty) and builds its public profile URL.
+func ResolveMosqueQRMetadata(publicBaseURL, ltmnuCode, verificationStatus string) (qrEligible bool, publicProfileURL string) {
+	code := strings.TrimSpace(ltmnuCode)
+	if !strings.EqualFold(strings.TrimSpace(verificationStatus), "TERVERIFIKASI") || code == "" {
+		return false, ""
+	}
+	base := strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
+	if base == "" {
+		base = DefaultTakmirDigitalPublicURL
+	}
+	return true, fmt.Sprintf("%s/profil/%s", base, url.PathEscape(code))
+}
 
 // NormalizeAndValidateSlug normalizes a mosque subdomain slug and validates its format.
 func NormalizeAndValidateSlug(raw string) (string, error) {
@@ -277,9 +312,14 @@ type MasterMosqueProfile struct {
 	KeNUanIdentity       string    `json:"ke_nuan_identity,omitempty"`
 	LandStatus           string    `json:"land_status,omitempty"`
 	BuildingStatus       string    `json:"building_status,omitempty"`
-	CompletionPercentage int       `json:"completion_percentage"`
-	VerificationStatus   string    `json:"verification_status"`
-	PublicationStatus    string    `json:"publication_status"`
+	CompletionPercentage int        `json:"completion_percentage"`
+	VerificationStatus   string     `json:"verification_status"`
+	PublicationStatus    string     `json:"publication_status"`
+	VerifiedAt           *time.Time `json:"verified_at,omitempty"`
+	PublishedAt          *time.Time `json:"published_at,omitempty"`
+	LTMNUTier            string     `json:"ltmnu_tier,omitempty"`
+	QREligible           bool       `json:"qr_eligible"`
+	PublicProfileURL     string     `json:"public_profile_url,omitempty"`
 }
 
 // EnrichedTenantProfile merges TakmirAmanah financial config + subscription with authoritative TakmirDigital master data.
@@ -310,9 +350,14 @@ type EnrichedTenantProfile struct {
 	KeNUanIdentity       string   `json:"ke_nuan_identity,omitempty"`
 	LandStatus           string   `json:"land_status,omitempty"`
 	BuildingStatus       string   `json:"building_status,omitempty"`
-	CompletionPercentage int      `json:"completion_percentage"`
-	VerificationStatus   string   `json:"verification_status,omitempty"`
-	PublicationStatus    string   `json:"publication_status,omitempty"`
+	CompletionPercentage int        `json:"completion_percentage"`
+	VerificationStatus   string     `json:"verification_status,omitempty"`
+	PublicationStatus    string     `json:"publication_status,omitempty"`
+	VerifiedAt           *time.Time `json:"verified_at,omitempty"`
+	PublishedAt          *time.Time `json:"published_at,omitempty"`
+	LTMNUTier            string     `json:"ltmnu_tier,omitempty"`
+	QREligible           bool       `json:"qr_eligible"`
+	PublicProfileURL     string     `json:"public_profile_url,omitempty"`
 
 	// Legacy aliases kept for compatibility
 	MosqueCode *string `json:"mosque_code,omitempty"`
@@ -378,6 +423,11 @@ type PublicDirectoryItem struct {
 	KeNUanIdentity            string       `json:"ke_nuan_identity,omitempty"`
 	VerificationStatus        string       `json:"verification_status"`
 	PublicationStatus         string       `json:"publication_status"`
+	VerifiedAt                *time.Time   `json:"verified_at,omitempty"`
+	PublishedAt               *time.Time   `json:"published_at,omitempty"`
+	LTMNUTier                 string       `json:"ltmnu_tier,omitempty"`
+	QREligible                bool         `json:"qr_eligible"`
+	PublicProfileURL          string       `json:"public_profile_url,omitempty"`
 	Slug                      string       `json:"slug,omitempty"`
 	PublicTransparencyEnabled bool         `json:"public_transparency_enabled"`
 	TenantStatus              TenantStatus `json:"tenant_status,omitempty"`

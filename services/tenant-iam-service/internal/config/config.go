@@ -16,8 +16,9 @@ type Config struct {
 	NATSURL            string
 	RedisAddr          string
 	RedisPassword      string
-	TakmirAuthAPIURL   string
-	TakmirUserDBURL    string // Read-only DSN to db_takmir (mosques, districts, sub_districts)
+	TakmirAuthAPIURL       string
+	TakmirDigitalPublicURL string
+	TakmirUserDBURL        string // Read-only DSN to db_takmir (mosques, districts, sub_districts)
 	SessionCookieName  string
 	SessionCacheTTL    time.Duration
 	OutboxPollInterval time.Duration
@@ -37,8 +38,9 @@ func Load() Config {
 		NATSURL:            envOrDefault("NATS_URL", "nats://127.0.0.1:4222"),
 		RedisAddr:          envOrDefault("REDIS_ADDR", "127.0.0.1:6380"),
 		RedisPassword:      os.Getenv("REDIS_PASSWORD"),
-		TakmirAuthAPIURL:   envOrDefault("TAKMIR_AUTH_API_URL", "http://takmir-digital-app:4000"),
-		TakmirUserDBURL:    strings.TrimSpace(os.Getenv("TAKMIR_USER_DB_URL")),
+		TakmirAuthAPIURL:       envOrDefault("TAKMIR_AUTH_API_URL", "http://takmir-digital-app:4000"),
+		TakmirDigitalPublicURL: envOrDefault("TAKMIR_DIGITAL_PUBLIC_URL", "https://takmirdigital.ltmnukotatangerang.com"),
+		TakmirUserDBURL:        strings.TrimSpace(os.Getenv("TAKMIR_USER_DB_URL")),
 		SessionCookieName:  envOrDefault("TAKMIR_SESSION_COOKIE_NAME", "takmir_session"),
 		SessionCacheTTL:    30 * time.Second,
 		OutboxPollInterval: 1 * time.Second,
