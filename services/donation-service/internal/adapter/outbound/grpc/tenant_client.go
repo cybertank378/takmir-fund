@@ -41,11 +41,17 @@ type cachedTenant struct {
 	expiresAt time.Time
 }
 
+type cachedPlan struct {
+	plan      port.TenantPlan
+	expiresAt time.Time
+}
+
 type TenantClient struct {
-	conn     *grpc.ClientConn
-	cacheTTL time.Duration
-	mu       sync.RWMutex
-	cache    map[string]cachedTenant
+	conn      *grpc.ClientConn
+	cacheTTL  time.Duration
+	mu        sync.RWMutex
+	cache     map[string]cachedTenant
+	planCache map[uuid.UUID]cachedPlan
 }
 
 func NewTenantClient(target string, cacheTTL time.Duration) (*TenantClient, error) {
@@ -62,9 +68,10 @@ func NewTenantClient(target string, cacheTTL time.Duration) (*TenantClient, erro
 		return nil, fmt.Errorf("dial tenant-iam-service gRPC %q: %w", target, err)
 	}
 	return &TenantClient{
-		conn:     conn,
-		cacheTTL: cacheTTL,
-		cache:    make(map[string]cachedTenant),
+		conn:      conn,
+		cacheTTL:  cacheTTL,
+		cache:     make(map[string]cachedTenant),
+		planCache: make(map[uuid.UUID]cachedPlan),
 	}, nil
 }
 
@@ -108,6 +115,47 @@ func (c *TenantClient) GetTenantBySlug(ctx context.Context, slug string) (port.R
 	c.cache[slug] = cachedTenant{tenant: resolved, expiresAt: time.Now().Add(c.cacheTTL)}
 	c.mu.Unlock()
 	return resolved, nil
+}
+
+func (c *TenantClient) GetTenantPlan(ctx context.Context, tenantID uuid.UUID) (port.TenantPlan, error) {
+	c.mu.RLock()
+	if item, ok := c.planCache[tenantID]; ok && time.Now().Before(item.expiresAt) {
+		c.mu.RUnlock()
+		return item.plan, nil
+	}
+	c.mu.RUnlock()
+
+	req := struct {
+		TenantID string `json:"tenant_id"`
+	}{TenantID: tenantID.String()}
+	var resp struct {
+		PlanCode           string `json:"plan_code"`
+		SubscriptionStatus string `json:"subscription_status"`
+	}
+	if err := c.conn.Invoke(ctx, "/"+tenantServiceName+"/GetTenantConfig", &req, &resp); err != nil {
+		if status.Code(err) == codes.NotFound {
+			return port.TenantPlan{}, domain.ErrTenantNotFound
+		}
+		return port.TenantPlan{}, fmt.Errorf("gRPC GetTenantConfig: %w", err)
+	}
+
+	planCode := resp.PlanCode
+	if planCode == "" {
+		planCode = "FREE"
+	}
+	subStatus := resp.SubscriptionStatus
+	if subStatus == "" {
+		subStatus = "ACTIVE"
+	}
+	plan := port.TenantPlan{
+		PlanCode:           planCode,
+		SubscriptionStatus: subStatus,
+	}
+
+	c.mu.Lock()
+	c.planCache[tenantID] = cachedPlan{plan: plan, expiresAt: time.Now().Add(c.cacheTTL)}
+	c.mu.Unlock()
+	return plan, nil
 }
 
 func (c *TenantClient) VerifyMembership(ctx context.Context, tenantID, userID uuid.UUID) (port.FinanceMembership, error) {

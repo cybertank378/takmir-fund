@@ -24,4 +24,5 @@ var (
 	ErrMissingUserID        = errors.New("missing user_id in context")
 	ErrInvalidPledgeInput   = errors.New("invalid donation pledge input")
 	ErrDonationNotPaid      = errors.New("receipt is only available for PAID donations")
+	ErrPlanUpgradeRequired  = errors.New("fitur ini memerlukan paket PRO atau ENTERPRISE")
 )

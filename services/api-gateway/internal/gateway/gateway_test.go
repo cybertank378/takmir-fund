@@ -502,3 +502,82 @@ func TestSystemHealthEndpoint(t *testing.T) {
 		t.Fatalf("expected 5 HEALTHY and 1 DEGRADED, got healthy=%d degraded=%d (%+v)", healthyCount, degradedCount, resp.Data.Services)
 	}
 }
+
+type stubHostResolver struct {
+	slugs   map[string]gateway.ResolvedTenant
+	domains map[string]gateway.ResolvedTenant
+}
+
+func (s stubHostResolver) ResolveSlug(_ context.Context, slug string) (gateway.ResolvedTenant, error) {
+	t, ok := s.slugs[slug]
+	if !ok {
+		return gateway.ResolvedTenant{}, gateway.ErrTenantNotFound
+	}
+	return t, nil
+}
+
+func (s stubHostResolver) ResolveDomain(_ context.Context, domain string) (gateway.ResolvedTenant, error) {
+	t, ok := s.domains[domain]
+	if !ok {
+		return gateway.ResolvedTenant{}, gateway.ErrTenantNotFound
+	}
+	return t, nil
+}
+
+func TestCustomDomainMiddlewareResolution(t *testing.T) {
+	activeID := uuid.Must(uuid.NewV7())
+	suspendedID := uuid.Must(uuid.NewV7())
+
+	var gotTenantID, gotTenantSlug string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTenantID = r.Header.Get("X-Tenant-ID")
+		gotTenantSlug = r.Header.Get("X-Tenant-Slug")
+		w.WriteHeader(http.StatusOK)
+	})
+
+	resolver := stubHostResolver{
+		domains: map[string]gateway.ResolvedTenant{
+			"keuangan.masjidalikhlas.or.id": {TenantID: activeID, Slug: "masjid-al-ikhlas", Status: "ACTIVE"},
+			"kas.masjidsuspended.or.id":     {TenantID: suspendedID, Slug: "masjid-suspended", Status: "SUSPENDED"},
+		},
+	}
+
+	mw := gateway.SubdomainTenantMiddleware("ltmnukotatangerang.com", resolver)(next)
+
+	// 1. X-Tenant-Domain header injects X-Tenant-ID & X-Tenant-Slug
+	req1 := httptest.NewRequest(http.MethodGet, "/api/v1/public/masjid-al-ikhlas/tv-summary", nil)
+	req1.Header.Set("X-Tenant-Domain", "keuangan.masjidalikhlas.or.id")
+	rec1 := httptest.NewRecorder()
+	mw.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK || gotTenantID != activeID.String() || gotTenantSlug != "masjid-al-ikhlas" {
+		t.Fatalf("X-Tenant-Domain active: code=%d tenant_id=%q slug=%q", rec1.Code, gotTenantID, gotTenantSlug)
+	}
+
+	// 2. External Host header resolves custom domain too
+	gotTenantID, gotTenantSlug = "", ""
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/public/masjid-al-ikhlas/tv-summary", nil)
+	req2.Host = "keuangan.masjidalikhlas.or.id:443"
+	rec2 := httptest.NewRecorder()
+	mw.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || gotTenantID != activeID.String() || gotTenantSlug != "masjid-al-ikhlas" {
+		t.Fatalf("External Host active: code=%d tenant_id=%q slug=%q", rec2.Code, gotTenantID, gotTenantSlug)
+	}
+
+	// 3. Suspended custom domain returns 403
+	req3 := httptest.NewRequest(http.MethodGet, "/api/v1/ledger/funds", nil)
+	req3.Header.Set("X-Tenant-Domain", "kas.masjidsuspended.or.id")
+	rec3 := httptest.NewRecorder()
+	mw.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusForbidden {
+		t.Fatalf("Suspended custom domain code = %d, want 403", rec3.Code)
+	}
+
+	// 4. Unknown / unverified custom domain returns 404
+	req4 := httptest.NewRequest(http.MethodGet, "/api/v1/ledger/funds", nil)
+	req4.Header.Set("X-Tenant-Domain", "belum-verif.masjid.or.id")
+	rec4 := httptest.NewRecorder()
+	mw.ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusNotFound {
+		t.Fatalf("Unknown custom domain code = %d, want 404", rec4.Code)
+	}
+}

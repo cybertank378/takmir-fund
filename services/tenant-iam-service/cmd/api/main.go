@@ -68,6 +68,7 @@ func main() {
 		WithDirectoryClient(dirClient).
 		WithMasterReader(masterReader).
 		WithPublicBaseURL(cfg.TakmirDigitalPublicURL).
+		WithCustomDomainConfig(cfg.BaseDomain, cfg.CNAMETargetDomain).
 		WithCacheInvalidator(slugInvalidator).
 		WithDemoConfig(usecase.DemoConfig{
 			Enabled:    cfg.DemoModeEnabled,

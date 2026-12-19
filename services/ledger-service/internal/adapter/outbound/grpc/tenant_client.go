@@ -33,17 +33,18 @@ func (jsonCodec) Name() string               { return jsonCodecName }
 func (jsonCodec) Marshal(v any) ([]byte, error) { return json.Marshal(v) }
 func (jsonCodec) Unmarshal(data []byte, v any) error { return json.Unmarshal(data, v) }
 
-type cachedThreshold struct {
-	value     int64
-	expiresAt time.Time
+type cachedTenantConfig struct {
+	approvalThreshold int64
+	plan              port.TenantPlan
+	expiresAt         time.Time
 }
 
-// TenantClient calls tenant-iam-service over gRPC with a 5-minute TTL cache for approval_threshold.
+// TenantClient calls tenant-iam-service over gRPC with a TTL cache for tenant config & plan.
 type TenantClient struct {
 	conn     *grpc.ClientConn
 	cacheTTL time.Duration
 	mu       sync.RWMutex
-	cache    map[uuid.UUID]cachedThreshold
+	cache    map[uuid.UUID]cachedTenantConfig
 }
 
 // NewTenantClient dials tenant-iam-service gRPC endpoint.
@@ -63,7 +64,7 @@ func NewTenantClient(target string, cacheTTL time.Duration) (*TenantClient, erro
 	return &TenantClient{
 		conn:     conn,
 		cacheTTL: cacheTTL,
-		cache:    make(map[uuid.UUID]cachedThreshold),
+		cache:    make(map[uuid.UUID]cachedTenantConfig),
 	}, nil
 }
 
@@ -75,11 +76,11 @@ func (c *TenantClient) Close() error {
 	return c.conn.Close()
 }
 
-func (c *TenantClient) GetApprovalThreshold(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+func (c *TenantClient) fetchTenantConfig(ctx context.Context, tenantID uuid.UUID) (cachedTenantConfig, error) {
 	c.mu.RLock()
 	if item, ok := c.cache[tenantID]; ok && time.Now().Before(item.expiresAt) {
 		c.mu.RUnlock()
-		return item.value, nil
+		return item, nil
 	}
 	c.mu.RUnlock()
 
@@ -88,20 +89,53 @@ func (c *TenantClient) GetApprovalThreshold(ctx context.Context, tenantID uuid.U
 	}{TenantID: tenantID.String()}
 
 	var resp struct {
-		ApprovalThreshold int64 `json:"approval_threshold"`
+		ApprovalThreshold  int64  `json:"approval_threshold"`
+		PlanCode           string `json:"plan_code"`
+		SubscriptionStatus string `json:"subscription_status"`
 	}
 	if err := c.conn.Invoke(ctx, "/"+tenantServiceName+"/GetTenantConfig", &req, &resp); err != nil {
-		return 0, fmt.Errorf("gRPC GetTenantConfig: %w", err)
+		return cachedTenantConfig{}, fmt.Errorf("gRPC GetTenantConfig: %w", err)
+	}
+
+	planCode := resp.PlanCode
+	if planCode == "" {
+		planCode = "FREE"
+	}
+	subStatus := resp.SubscriptionStatus
+	if subStatus == "" {
+		subStatus = "ACTIVE"
+	}
+
+	item := cachedTenantConfig{
+		approvalThreshold: resp.ApprovalThreshold,
+		plan: port.TenantPlan{
+			PlanCode:           planCode,
+			SubscriptionStatus: subStatus,
+		},
+		expiresAt: time.Now().Add(c.cacheTTL),
 	}
 
 	c.mu.Lock()
-	c.cache[tenantID] = cachedThreshold{
-		value:     resp.ApprovalThreshold,
-		expiresAt: time.Now().Add(c.cacheTTL),
-	}
+	c.cache[tenantID] = item
 	c.mu.Unlock()
 
-	return resp.ApprovalThreshold, nil
+	return item, nil
+}
+
+func (c *TenantClient) GetApprovalThreshold(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	cfg, err := c.fetchTenantConfig(ctx, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	return cfg.approvalThreshold, nil
+}
+
+func (c *TenantClient) GetTenantPlan(ctx context.Context, tenantID uuid.UUID) (port.TenantPlan, error) {
+	cfg, err := c.fetchTenantConfig(ctx, tenantID)
+	if err != nil {
+		return port.TenantPlan{}, err
+	}
+	return cfg.plan, nil
 }
 
 func (c *TenantClient) VerifyMembership(ctx context.Context, tenantID, userID uuid.UUID) (port.FinanceMembership, error) {

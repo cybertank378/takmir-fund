@@ -96,12 +96,25 @@ func NormalizeAndValidateSlug(raw string) (string, error) {
 	return s, nil
 }
 
+// CustomDomainStatus represents the DNS verification lifecycle of a mosque custom domain.
+type CustomDomainStatus string
+
+const (
+	CustomDomainUnconfigured CustomDomainStatus = "UNCONFIGURED"
+	CustomDomainPendingDNS   CustomDomainStatus = "PENDING_DNS"
+	CustomDomainVerified     CustomDomainStatus = "VERIFIED"
+	CustomDomainFailed       CustomDomainStatus = "FAILED"
+)
+
 // TenantConfig stores financial & SaaS configuration + synced master mosque metadata
 // for a mosque (TenantID == db_takmir.mosques.id).
 type TenantConfig struct {
 	TenantID                  uuid.UUID       `json:"tenant_id"`
 	Slug                      string          `json:"slug"`
 	CustomDomain              *string         `json:"custom_domain,omitempty"`
+	CustomDomainStatus        string          `json:"custom_domain_status,omitempty"`
+	CustomDomainVerifyToken   *string         `json:"custom_domain_verify_token,omitempty"`
+	CustomDomainVerifiedAt    *time.Time      `json:"custom_domain_verified_at,omitempty"`
 	Timezone                  string          `json:"timezone"`
 	ApprovalThreshold         int64           `json:"approval_threshold"` // Rupiah integer (int64)
 	PublicTransparencyEnabled bool            `json:"public_transparency_enabled"`
@@ -273,17 +286,31 @@ type AdoptionStats struct {
 
 // SubscriptionUpgradeRequest records an OWNER's request to upgrade from FREE to PRO/ENTERPRISE.
 type SubscriptionUpgradeRequest struct {
-	ID           uuid.UUID `json:"id"`
-	TenantID     uuid.UUID `json:"tenant_id"`
-	CurrentPlan  string    `json:"current_plan"`
-	TargetPlan   string    `json:"target_plan"`
-	ContactName  string    `json:"contact_name,omitempty"`
-	ContactPhone string    `json:"contact_phone,omitempty"`
-	Notes        string    `json:"notes,omitempty"`
-	Status       string    `json:"status"`
-	RequestedBy  uuid.UUID `json:"requested_by"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           uuid.UUID  `json:"id"`
+	TenantID     uuid.UUID  `json:"tenant_id"`
+	MosqueName   string     `json:"mosque_name,omitempty"`
+	Slug         string     `json:"slug,omitempty"`
+	CurrentPlan  string     `json:"current_plan"`
+	TargetPlan   string     `json:"target_plan"`
+	ContactName  string     `json:"contact_name,omitempty"`
+	ContactPhone string     `json:"contact_phone,omitempty"`
+	Notes        string     `json:"notes,omitempty"`
+	Status       string     `json:"status"`
+	RequestedBy  uuid.UUID  `json:"requested_by"`
+	ReviewedBy   *uuid.UUID `json:"reviewed_by,omitempty"`
+	ReviewedAt   *time.Time `json:"reviewed_at,omitempty"`
+	ReviewNotes  string     `json:"review_notes,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+}
+
+// SubscriptionUpgradeListResult is a paginated list of upgrade requests for SUPER_ADMIN billing management.
+type SubscriptionUpgradeListResult struct {
+	Items      []SubscriptionUpgradeRequest `json:"items"`
+	Page       int                          `json:"page"`
+	Limit      int                          `json:"limit"`
+	Total      int64                        `json:"total"`
+	TotalPages int                          `json:"total_pages"`
 }
 
 // MasterMosqueProfile holds authoritative mosque/musholla identity data from TakmirDigital (`db_takmir.mosques`).
@@ -368,6 +395,9 @@ type EnrichedTenantProfile struct {
 	Slug                      string          `json:"slug"`
 	CustomDomain              *string         `json:"custom_domain,omitempty"`
 	CustomDomainStatus        string          `json:"custom_domain_status"`
+	CustomDomainVerifyToken   *string         `json:"custom_domain_verify_token,omitempty"`
+	CustomDomainVerifiedAt    *time.Time      `json:"custom_domain_verified_at,omitempty"`
+	CNAMETargetDomain         string          `json:"cname_target_domain,omitempty"`
 	Timezone                  string          `json:"timezone"`
 	ApprovalThreshold         int64           `json:"approval_threshold"` // Rupiah integer (int64)
 	PublicTransparencyEnabled bool            `json:"public_transparency_enabled"`

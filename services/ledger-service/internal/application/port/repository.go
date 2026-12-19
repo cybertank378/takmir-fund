@@ -16,9 +16,16 @@ type FinanceMembership struct {
 	FinanceRole string // OWNER, TREASURER, AUDITOR, STAFF
 }
 
+// TenantPlan represents the SaaS subscription plan & status from tenant-iam-service.
+type TenantPlan struct {
+	PlanCode           string // FREE, PRO, ENTERPRISE
+	SubscriptionStatus string // ACTIVE, TRIAL, PAST_DUE, CANCELED
+}
+
 // TenantClient communicates with tenant-iam-service (gRPC) for tenant settings and finance RBAC.
 type TenantClient interface {
 	GetApprovalThreshold(ctx context.Context, tenantID uuid.UUID) (int64, error)
+	GetTenantPlan(ctx context.Context, tenantID uuid.UUID) (TenantPlan, error)
 	VerifyMembership(ctx context.Context, tenantID, userID uuid.UUID) (FinanceMembership, error)
 }
 

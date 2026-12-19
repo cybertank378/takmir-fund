@@ -321,6 +321,9 @@ func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error)
 		writeError(w, r, http.StatusConflict, "INVALID_STATE_TRANSITION", err.Error())
 	case errors.Is(err, domain.ErrInvalidAmount), errors.Is(err, domain.ErrInvalidSlug), errors.Is(err, domain.ErrCampaignInactive), errors.Is(err, domain.ErrInvalidExternalID), errors.Is(err, domain.ErrUnsupportedProvider), errors.Is(err, domain.ErrInvalidPledgeInput):
 		writeError(w, r, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
+	case errors.Is(err, domain.ErrPlanUpgradeRequired):
+		msg := strings.TrimPrefix(err.Error(), domain.ErrPlanUpgradeRequired.Error()+": ")
+		writeError(w, r, http.StatusForbidden, "PLAN_UPGRADE_REQUIRED", msg)
 	case errors.Is(err, domain.ErrForbiddenRole), errors.Is(err, domain.ErrTenantSuspended):
 		writeError(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())
 	case errors.Is(err, domain.ErrMissingTenantID), errors.Is(err, domain.ErrMissingUserID):

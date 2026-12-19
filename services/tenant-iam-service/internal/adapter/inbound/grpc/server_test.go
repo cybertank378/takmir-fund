@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
@@ -44,6 +46,27 @@ func (r *stubRepo) GetTenantBySlug(_ context.Context, slug string) (*entity.Tena
 		}
 	}
 	return nil, domain.ErrTenantNotFound
+}
+func (r *stubRepo) GetTenantByCustomDomain(_ context.Context, customDomain string) (*entity.TenantConfig, error) {
+	for _, cfg := range r.configs {
+		if cfg.CustomDomain != nil && strings.EqualFold(*cfg.CustomDomain, customDomain) && cfg.CustomDomainStatus == string(entity.CustomDomainVerified) {
+			cp := cfg
+			return &cp, nil
+		}
+	}
+	return nil, domain.ErrDomainNotVerified
+}
+func (r *stubRepo) UpdateCustomDomainState(_ context.Context, tenantID uuid.UUID, customDomain *string, status string, verifyToken *string, verifiedAt *time.Time) (*entity.TenantConfig, error) {
+	cfg, ok := r.configs[tenantID]
+	if !ok {
+		return nil, domain.ErrTenantNotFound
+	}
+	cfg.CustomDomain = customDomain
+	cfg.CustomDomainStatus = status
+	cfg.CustomDomainVerifyToken = verifyToken
+	cfg.CustomDomainVerifiedAt = verifiedAt
+	r.configs[tenantID] = cfg
+	return &cfg, nil
 }
 func (r *stubRepo) UpdateTenantConfig(_ context.Context, cfg entity.TenantConfig) (*entity.TenantConfig, error) {
 	return &cfg, nil
@@ -90,6 +113,25 @@ func (r *stubRepo) GetAdoptionStats(_ context.Context) ([]entity.RegionAdoptionS
 func (r *stubRepo) CreateSubscriptionUpgradeRequest(_ context.Context, req entity.SubscriptionUpgradeRequest, _ []byte) (*entity.SubscriptionUpgradeRequest, error) {
 	return &req, nil
 }
+func (r *stubRepo) ListMySubscriptionUpgrades(_ context.Context) ([]entity.SubscriptionUpgradeRequest, error) {
+	return nil, nil
+}
+func (r *stubRepo) ListSubscriptionUpgrades(_ context.Context, _ string, _, _ int) (*entity.SubscriptionUpgradeListResult, error) {
+	return &entity.SubscriptionUpgradeListResult{}, nil
+}
+func (r *stubRepo) ReviewSubscriptionUpgrade(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, _ string) (*entity.SubscriptionUpgradeRequest, error) {
+	return nil, domain.ErrUpgradeRequestNotFound
+}
+func (r *stubRepo) UpsertTenantSubscription(_ context.Context, sub entity.Subscription) (*entity.Subscription, error) {
+	cfg, ok := r.configs[sub.TenantID]
+	if !ok {
+		return nil, domain.ErrTenantNotFound
+	}
+	cfg.PlanCode = sub.PlanCode
+	cfg.SubscriptionStatus = sub.Status
+	r.configs[sub.TenantID] = cfg
+	return &sub, nil
+}
 
 func TestTenantServiceGRPCBufconn(t *testing.T) {
 	tenantID := uuid.Must(uuid.NewV7())
@@ -105,6 +147,8 @@ func TestTenantServiceGRPCBufconn(t *testing.T) {
 				PublicTransparencyEnabled: true,
 				PaymentGatewayConfig:      json.RawMessage(`{"provider":"xendit"}`),
 				Status:                    entity.TenantStatusActive,
+				PlanCode:                  "PRO",
+				SubscriptionStatus:        "ACTIVE",
 			},
 		},
 		members: map[uuid.UUID]map[uuid.UUID]entity.FinanceMember{

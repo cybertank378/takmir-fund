@@ -30,6 +30,10 @@ func (s stubTenantClient) GetApprovalThreshold(_ context.Context, _ uuid.UUID) (
 	return s.threshold, nil
 }
 
+func (s stubTenantClient) GetTenantPlan(_ context.Context, _ uuid.UUID) (port.TenantPlan, error) {
+	return port.TenantPlan{PlanCode: "PRO", SubscriptionStatus: "ACTIVE"}, nil
+}
+
 func (s stubTenantClient) VerifyMembership(_ context.Context, _, _ uuid.UUID) (port.FinanceMembership, error) {
 	return port.FinanceMembership{IsMember: true, IsActive: true, FinanceRole: "OWNER"}, nil
 }

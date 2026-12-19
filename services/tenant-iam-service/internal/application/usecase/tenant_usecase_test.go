@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -57,6 +58,30 @@ func (r *memRepo) GetTenantBySlug(_ context.Context, slug string) (*entity.Tenan
 		}
 	}
 	return nil, domain.ErrTenantNotFound
+}
+
+func (r *memRepo) GetTenantByCustomDomain(_ context.Context, customDomain string) (*entity.TenantConfig, error) {
+	for _, cfg := range r.configs {
+		if cfg.CustomDomain != nil && strings.EqualFold(*cfg.CustomDomain, customDomain) && cfg.CustomDomainStatus == string(entity.CustomDomainVerified) {
+			cp := cfg
+			return &cp, nil
+		}
+	}
+	return nil, domain.ErrDomainNotVerified
+}
+
+func (r *memRepo) UpdateCustomDomainState(_ context.Context, tenantID uuid.UUID, customDomain *string, status string, verifyToken *string, verifiedAt *time.Time) (*entity.TenantConfig, error) {
+	cfg, ok := r.configs[tenantID]
+	if !ok {
+		return nil, domain.ErrTenantNotFound
+	}
+	cfg.CustomDomain = customDomain
+	cfg.CustomDomainStatus = status
+	cfg.CustomDomainVerifyToken = verifyToken
+	cfg.CustomDomainVerifiedAt = verifiedAt
+	r.configs[tenantID] = cfg
+	cp := cfg
+	return &cp, nil
 }
 
 func (r *memRepo) UpdateTenantConfig(ctx context.Context, cfg entity.TenantConfig) (*entity.TenantConfig, error) {
@@ -171,6 +196,77 @@ func (r *memRepo) CreateSubscriptionUpgradeRequest(_ context.Context, req entity
 	return &cp, nil
 }
 
+func (r *memRepo) ListMySubscriptionUpgrades(ctx context.Context) ([]entity.SubscriptionUpgradeRequest, error) {
+	tid, _ := tenantctx.TenantID(ctx)
+	var out []entity.SubscriptionUpgradeRequest
+	for _, req := range r.upgradeRequests {
+		if req.TenantID == tid {
+			out = append(out, req)
+		}
+	}
+	return out, nil
+}
+
+func (r *memRepo) ListSubscriptionUpgrades(_ context.Context, status string, page, limit int) (*entity.SubscriptionUpgradeListResult, error) {
+	var items []entity.SubscriptionUpgradeRequest
+	for _, req := range r.upgradeRequests {
+		if status != "" && req.Status != status {
+			continue
+		}
+		cp := req
+		if cfg, ok := r.configs[req.TenantID]; ok {
+			cp.MosqueName = cfg.MosqueName
+			cp.Slug = cfg.Slug
+		}
+		items = append(items, cp)
+	}
+	return &entity.SubscriptionUpgradeListResult{
+		Items:      items,
+		Page:       page,
+		Limit:      limit,
+		Total:      int64(len(items)),
+		TotalPages: 1,
+	}, nil
+}
+
+func (r *memRepo) ReviewSubscriptionUpgrade(_ context.Context, requestID uuid.UUID, action string, reviewerID uuid.UUID, notes string) (*entity.SubscriptionUpgradeRequest, error) {
+	for i := range r.upgradeRequests {
+		if r.upgradeRequests[i].ID == requestID {
+			if r.upgradeRequests[i].Status != "PENDING" {
+				return nil, domain.ErrUpgradeAlreadyReviewed
+			}
+			r.upgradeRequests[i].ReviewedBy = &reviewerID
+			r.upgradeRequests[i].ReviewNotes = notes
+			if action == "APPROVE" {
+				r.upgradeRequests[i].Status = "APPROVED"
+				if cfg, ok := r.configs[r.upgradeRequests[i].TenantID]; ok {
+					cfg.PlanCode = r.upgradeRequests[i].TargetPlan
+					cfg.SubscriptionStatus = "ACTIVE"
+					r.configs[r.upgradeRequests[i].TenantID] = cfg
+				}
+				r.events = append(r.events, []byte("masjidfin.tenant.subscription_updated"))
+			} else {
+				r.upgradeRequests[i].Status = "REJECTED"
+			}
+			cp := r.upgradeRequests[i]
+			return &cp, nil
+		}
+	}
+	return nil, domain.ErrUpgradeRequestNotFound
+}
+
+func (r *memRepo) UpsertTenantSubscription(_ context.Context, sub entity.Subscription) (*entity.Subscription, error) {
+	cfg, ok := r.configs[sub.TenantID]
+	if !ok {
+		return nil, domain.ErrTenantNotFound
+	}
+	cfg.PlanCode = sub.PlanCode
+	cfg.SubscriptionStatus = sub.Status
+	r.configs[sub.TenantID] = cfg
+	r.events = append(r.events, []byte("masjidfin.tenant.subscription_updated"))
+	return &sub, nil
+}
+
 func (r *memRepo) UpdateTenantStatus(_ context.Context, tenantID uuid.UUID, status entity.TenantStatus) (*entity.TenantConfig, error) {
 	cfg, ok := r.configs[tenantID]
 	if !ok {
@@ -223,6 +319,11 @@ type stubInvalidator struct {
 
 func (s *stubInvalidator) InvalidateSlug(_ context.Context, slug string) error {
 	s.invalidated = append(s.invalidated, slug)
+	return nil
+}
+
+func (s *stubInvalidator) InvalidateDomain(_ context.Context, customDomain string) error {
+	s.invalidated = append(s.invalidated, "domain:"+customDomain)
 	return nil
 }
 
@@ -554,5 +655,145 @@ func TestGetAdoptionStatsAndSubscriptionUpgrade(t *testing.T) {
 	})
 	if err != nil || upg.CurrentPlan != "FREE" || upg.TargetPlan != "PRO" || upg.Status != "PENDING" || len(repo.events) == 0 {
 		t.Fatalf("RequestSubscriptionUpgrade = (%+v, %v), events=%d", upg, err, len(repo.events))
+	}
+}
+
+func TestSaaSPlanQuotasCustomDomainAndUpgradeApprovalFlow(t *testing.T) {
+	repo := newMemRepo()
+	tenantID := uuid.Must(uuid.NewV7())
+	ownerID := uuid.Must(uuid.NewV7())
+	adminID := uuid.Must(uuid.NewV7())
+
+	repo.configs[tenantID] = entity.TenantConfig{
+		TenantID:           tenantID,
+		Slug:               "masjid-plan-test",
+		MosqueName:         "Masjid Plan Test",
+		Status:             entity.TenantStatusActive,
+		PlanCode:           "FREE",
+		SubscriptionStatus: "ACTIVE",
+		Timezone:           "Asia/Jakarta",
+	}
+	repo.members[tenantID] = map[uuid.UUID]entity.FinanceMember{
+		ownerID: {TenantID: tenantID, UserID: ownerID, FinanceRole: entity.FinanceRoleOwner, IsActive: true},
+	}
+
+	uc := usecase.NewTenantUseCase(repo)
+	ownerCtx := tenantctx.WithRole(tenantctx.WithUserID(tenantctx.WithTenantID(context.Background(), tenantID), ownerID), tenantctx.RolePengurusMasjid)
+	superAdminCtx := tenantctx.WithRole(tenantctx.WithUserID(context.Background(), adminID), tenantctx.RoleSuperAdmin)
+	ltmnuCtx := tenantctx.WithRole(tenantctx.WithUserID(context.Background(), adminID), tenantctx.RoleAdminLTMNU)
+
+	// 1. FREE plan: allows up to 3 active members, rejects 4th with ErrMemberQuotaExceeded
+	activeTrue := true
+	for i := 0; i < 2; i++ {
+		uid := uuid.Must(uuid.NewV7())
+		if _, err := uc.UpsertMember(ownerCtx, usecase.UpsertMemberInput{
+			UserID: uid, FinanceRole: entity.FinanceRoleStaff, IsActive: &activeTrue,
+		}); err != nil {
+			t.Fatalf("FREE member #%d failed: %v", i+2, err)
+		}
+	}
+	fourthUser := uuid.Must(uuid.NewV7())
+	if _, err := uc.UpsertMember(ownerCtx, usecase.UpsertMemberInput{
+		UserID: fourthUser, FinanceRole: entity.FinanceRoleStaff, IsActive: &activeTrue,
+	}); !errors.Is(err, domain.ErrMemberQuotaExceeded) {
+		t.Fatalf("FREE 4th member err = %v, want ErrMemberQuotaExceeded", err)
+	}
+
+	// 2. FREE plan: rejects custom_domain with ErrPlanUpgradeRequired
+	domainName := "kas.masjidplantest.id"
+	if _, err := uc.UpdateTenantConfig(ownerCtx, usecase.UpdateTenantConfigInput{
+		CustomDomain: &domainName,
+	}); !errors.Is(err, domain.ErrPlanUpgradeRequired) {
+		t.Fatalf("FREE custom_domain err = %v, want ErrPlanUpgradeRequired", err)
+	}
+
+	// 3. OWNER submits upgrade request -> ADMIN_LTMNU & OWNER cannot review -> SUPER_ADMIN APPROVEs
+	req1, err := uc.RequestSubscriptionUpgrade(ownerCtx, usecase.SubscriptionUpgradeInput{
+		TargetPlan:   "PRO",
+		ContactName:  "Ketua DKM",
+		ContactPhone: "08123456789",
+		Notes:        "Upgrade ke PRO",
+	})
+	if err != nil {
+		t.Fatalf("RequestSubscriptionUpgrade: %v", err)
+	}
+	if _, err := uc.ListSubscriptionUpgrades(ltmnuCtx, "", 1, 20); !errors.Is(err, domain.ErrForbiddenRole) {
+		t.Fatalf("ADMIN_LTMNU ListSubscriptionUpgrades = %v, want ErrForbiddenRole", err)
+	}
+	if _, err := uc.ReviewSubscriptionUpgrade(ownerCtx, usecase.ReviewSubscriptionUpgradeInput{RequestID: req1.ID, Action: "APPROVE"}); !errors.Is(err, domain.ErrForbiddenRole) {
+		t.Fatalf("OWNER ReviewSubscriptionUpgrade = %v, want ErrForbiddenRole", err)
+	}
+	if _, err := uc.ReviewSubscriptionUpgrade(ltmnuCtx, usecase.ReviewSubscriptionUpgradeInput{RequestID: req1.ID, Action: "APPROVE"}); !errors.Is(err, domain.ErrForbiddenRole) {
+		t.Fatalf("ADMIN_LTMNU ReviewSubscriptionUpgrade = %v, want ErrForbiddenRole", err)
+	}
+
+	reviewed, err := uc.ReviewSubscriptionUpgrade(superAdminCtx, usecase.ReviewSubscriptionUpgradeInput{
+		RequestID: req1.ID,
+		Action:    "APPROVE",
+		Notes:     "Pembayaran terverifikasi",
+	})
+	if err != nil || reviewed.Status != "APPROVED" {
+		t.Fatalf("ReviewSubscriptionUpgrade APPROVE = (%+v, %v)", reviewed, err)
+	}
+
+	// Verify effective plan updated on GetSessionContext & GetEnrichedTenantMe
+	sess, err := uc.GetSessionContext(ownerCtx)
+	if err != nil || sess.Tenant == nil || sess.Tenant.PlanCode != "PRO" {
+		t.Fatalf("GetSessionContext after APPROVE = (%+v, %v)", sess, err)
+	}
+	me, err := uc.GetEnrichedTenantMe(ownerCtx)
+	if err != nil || me.PlanCode != "PRO" {
+		t.Fatalf("GetEnrichedTenantMe after APPROVE = (%+v, %v)", me, err)
+	}
+
+	// 4. PRO plan: allows custom_domain and allows 4th..15th member, blocks 16th
+	if _, err := uc.UpdateTenantConfig(ownerCtx, usecase.UpdateTenantConfigInput{
+		CustomDomain: &domainName,
+	}); err != nil {
+		t.Fatalf("PRO custom_domain should succeed, got %v", err)
+	}
+	for i := 4; i <= 15; i++ {
+		uid := uuid.Must(uuid.NewV7())
+		if _, err := uc.UpsertMember(ownerCtx, usecase.UpsertMemberInput{
+			UserID: uid, FinanceRole: entity.FinanceRoleStaff, IsActive: &activeTrue,
+		}); err != nil {
+			t.Fatalf("PRO member #%d failed: %v", i, err)
+		}
+	}
+	sixteenthUser := uuid.Must(uuid.NewV7())
+	if _, err := uc.UpsertMember(ownerCtx, usecase.UpsertMemberInput{
+		UserID: sixteenthUser, FinanceRole: entity.FinanceRoleStaff, IsActive: &activeTrue,
+	}); !errors.Is(err, domain.ErrMemberQuotaExceeded) {
+		t.Fatalf("PRO 16th member err = %v, want ErrMemberQuotaExceeded", err)
+	}
+
+	// 5. OWNER submits another upgrade to ENTERPRISE -> SUPER_ADMIN REJECTs -> plan stays PRO
+	req2, err := uc.RequestSubscriptionUpgrade(ownerCtx, usecase.SubscriptionUpgradeInput{
+		TargetPlan: "ENTERPRISE",
+	})
+	if err != nil {
+		t.Fatalf("RequestSubscriptionUpgrade #2: %v", err)
+	}
+	rej, err := uc.ReviewSubscriptionUpgrade(superAdminCtx, usecase.ReviewSubscriptionUpgradeInput{
+		RequestID: req2.ID,
+		Action:    "REJECT",
+		Notes:     "Bukti transfer belum sesuai",
+	})
+	if err != nil || rej.Status != "REJECTED" {
+		t.Fatalf("ReviewSubscriptionUpgrade REJECT = (%+v, %v)", rej, err)
+	}
+
+	// 6. SUPER_ADMIN directly upgrades tenant to ENTERPRISE -> 16th member now allowed
+	if _, err := uc.UpdateTenantSubscription(superAdminCtx, usecase.UpdateTenantSubscriptionInput{
+		TenantID: tenantID,
+		PlanCode: entity.PlanEnterprise,
+		Status:   entity.SubStatusActive,
+	}); err != nil {
+		t.Fatalf("UpdateTenantSubscription ENTERPRISE: %v", err)
+	}
+	if _, err := uc.UpsertMember(ownerCtx, usecase.UpsertMemberInput{
+		UserID: sixteenthUser, FinanceRole: entity.FinanceRoleStaff, IsActive: &activeTrue,
+	}); err != nil {
+		t.Fatalf("ENTERPRISE 16th member should succeed, got %v", err)
 	}
 }

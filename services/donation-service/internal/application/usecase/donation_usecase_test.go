@@ -152,3 +152,72 @@ func TestDonationReceiptAndRecurringPledges(t *testing.T) {
 		t.Fatalf("ListPledges = (%+v, %v)", pledges, err)
 	}
 }
+
+type fakeDonationTenantClient struct {
+	planCode           string
+	subscriptionStatus string
+	roles              map[uuid.UUID]string
+}
+
+func (f *fakeDonationTenantClient) GetTenantBySlug(_ context.Context, slug string) (port.ResolvedTenant, error) {
+	return port.ResolvedTenant{TenantID: uuid.Must(uuid.NewV7()), Slug: slug, Status: "ACTIVE"}, nil
+}
+
+func (f *fakeDonationTenantClient) GetTenantPlan(_ context.Context, _ uuid.UUID) (port.TenantPlan, error) {
+	return port.TenantPlan{PlanCode: f.planCode, SubscriptionStatus: f.subscriptionStatus}, nil
+}
+
+func (f *fakeDonationTenantClient) VerifyMembership(_ context.Context, _, userID uuid.UUID) (port.FinanceMembership, error) {
+	role, ok := f.roles[userID]
+	return port.FinanceMembership{IsMember: ok, IsActive: ok, FinanceRole: role}, nil
+}
+
+func TestRecurringPledgesPlanGating(t *testing.T) {
+	tenantID := uuid.Must(uuid.NewV7())
+	ownerID := uuid.Must(uuid.NewV7())
+	fundID := uuid.Must(uuid.NewV7())
+	ctx := tenantctx.WithUserID(tenantctx.WithTenantID(context.Background(), tenantID), ownerID)
+
+	newUC := func(plan, status string) *usecase.DonationUseCase {
+		repo := &fakeDonationRepo{
+			campaigns: map[uuid.UUID]entity.Campaign{},
+			donations: map[uuid.UUID]entity.Donation{},
+		}
+		tc := &fakeDonationTenantClient{
+			planCode:           plan,
+			subscriptionStatus: status,
+			roles:              map[uuid.UUID]string{ownerID: "OWNER"},
+		}
+		return usecase.NewDonationUseCase(repo, tc, nil, entity.ProviderMock)
+	}
+
+	// 1. FREE plan blocked with ErrPlanUpgradeRequired
+	freeUC := newUC("FREE", "ACTIVE")
+	if _, err := freeUC.ListPledges(ctx, ""); !errors.Is(err, domain.ErrPlanUpgradeRequired) {
+		t.Fatalf("FREE ListPledges = %v, want ErrPlanUpgradeRequired", err)
+	}
+	if _, err := freeUC.CreatePledge(ctx, usecase.CreatePledgeInput{
+		FundID: fundID, DonorName: "H. Ali", Amount: 100_000, Frequency: entity.PledgeMonthly,
+	}); !errors.Is(err, domain.ErrPlanUpgradeRequired) {
+		t.Fatalf("FREE CreatePledge = %v, want ErrPlanUpgradeRequired", err)
+	}
+
+	// 2. PRO CANCELED blocked
+	canceledUC := newUC("PRO", "CANCELED")
+	if _, err := canceledUC.ListPledges(ctx, ""); !errors.Is(err, domain.ErrPlanUpgradeRequired) {
+		t.Fatalf("PRO CANCELED ListPledges = %v, want ErrPlanUpgradeRequired", err)
+	}
+
+	// 3. PRO ACTIVE & ENTERPRISE ACTIVE succeed
+	for _, plan := range []string{"PRO", "ENTERPRISE"} {
+		entitledUC := newUC(plan, "ACTIVE")
+		if _, err := entitledUC.ListPledges(ctx, ""); err != nil {
+			t.Fatalf("%s ListPledges = %v, want nil", plan, err)
+		}
+		if _, err := entitledUC.CreatePledge(ctx, usecase.CreatePledgeInput{
+			FundID: fundID, DonorName: "H. Ali", Amount: 100_000, Frequency: entity.PledgeMonthly,
+		}); err != nil {
+			t.Fatalf("%s CreatePledge = %v, want nil", plan, err)
+		}
+	}
+}
