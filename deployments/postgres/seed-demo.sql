@@ -33,8 +33,8 @@ BEGIN
     ) VALUES (
         v_active_tenant, 'demo-al-ikhlas', 'Asia/Jakarta', 1000000, TRUE,
         '{}'::jsonb, 'ACTIVE', v_owner,
-        'Masjid Agung Al-Ikhlas (Demo)', 'DEMO-MASJID-001', 'MASJID',
-        'Jl. Masjid Agung No. 1, Kota Tangerang (Demo)', 'Kota Tangerang', NOW()
+        'Masjid Agung Al-Ikhlas (Demo)', 'LTMNU-MA-T2 367101100100001', 'MASJID',
+        'Jl. Kisamaun No. 1, Kel. Sukarasa, Kec. Tangerang, Kota Tangerang', 'Tangerang', NOW()
     )
     ON CONFLICT (tenant_id) DO UPDATE SET
         mosque_name = EXCLUDED.mosque_name,
@@ -70,8 +70,8 @@ BEGIN
     ) VALUES (
         v_pending_tenant, 'demo-musholla-annur', 'Asia/Jakarta', 1000000, TRUE,
         '{}'::jsonb, 'PENDING', v_super_admin,
-        'Musholla An-Nur (Demo)', 'DEMO-MUSHOLLA-002', 'MUSHOLLA',
-        'Jl. An-Nur No. 12, Kota Tangerang (Demo)', 'Kota Tangerang', NOW()
+        'Musholla An-Nur (Demo)', 'LTMNU-MU-T1 367101100200002', 'MUSHOLLA',
+        'Jl. Ki Samaun Gg. An-Nur No. 12, Kel. Sukasari, Kec. Tangerang, Kota Tangerang', 'Tangerang', NOW()
     )
     ON CONFLICT (tenant_id) DO UPDATE SET
         mosque_name = EXCLUDED.mosque_name,

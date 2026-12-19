@@ -32,13 +32,13 @@ var (
 const (
 	DemoActiveTenantSlug       = "demo-al-ikhlas"
 	DemoActiveTenantName       = "Masjid Agung Al-Ikhlas (Demo)"
-	DemoActiveTenantCode       = "DEMO-MASJID-001"
-	DemoActiveTenantRegion     = "Kota Tangerang"
+	DemoActiveTenantCode       = "LTMNU-MA-T2 367101100100001"
+	DemoActiveTenantRegion     = "Tangerang"
 	DemoActiveTenantThreshold  = int64(1_000_000)
 	DemoPendingTenantSlug      = "demo-musholla-annur"
 	DemoPendingTenantName      = "Musholla An-Nur (Demo)"
-	DemoPendingTenantCode      = "DEMO-MUSHOLLA-002"
-	DemoPendingTenantRegion    = "Kota Tangerang"
+	DemoPendingTenantCode      = "LTMNU-MU-T1 367101100200002"
+	DemoPendingTenantRegion    = "Tangerang"
 )
 
 // DemoConfig controls the Demo Access feature strictly via environment variables.

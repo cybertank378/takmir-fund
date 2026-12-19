@@ -277,16 +277,16 @@ components:
       description: Profil lengkap masjid/musholla gabungan master data resmi TakmirDigital (`db_takmir.mosques`) dan konfigurasi keuangan + langganan TakmirAmanah.
       properties:
         tenant_id: { type: string, format: uuid }
-        ltmnu_code: { type: string, example: "T1-36.71.01.1001-M-00001" }
+        ltmnu_code: { type: string, example: "LTMNU-MA-T2 367101100100001" }
         mosque_name: { type: string, example: "Masjid Agung Al-Ikhlas (Demo)" }
         popular_name: { type: string, example: "Masjid Al-Ikhlas Kisamaun" }
         mosque_type: { type: string, enum: [MASJID, MUSHOLLA] }
         simas_registered: { type: boolean }
         simas_number: { type: string, nullable: true }
         founded_year: { type: integer, nullable: true }
-        district_code: { type: string, example: "36.71.01" }
+        district_code: { type: string, example: "367101" }
         district_name: { type: string, example: "Tangerang" }
-        sub_district_code: { type: string, example: "36.71.01.1001" }
+        sub_district_code: { type: string, example: "3671011001" }
         sub_district_name: { type: string, example: "Sukarasa" }
         full_address: { type: string }
         postal_code: { type: string }
@@ -303,6 +303,11 @@ components:
         completion_percentage: { type: integer, minimum: 0, maximum: 100 }
         verification_status: { type: string, example: "TERVERIFIKASI" }
         publication_status: { type: string, example: "DISETUJUI" }
+        verified_at: { type: string, format: date-time, nullable: true }
+        published_at: { type: string, format: date-time, nullable: true }
+        ltmnu_tier: { type: string, enum: [T1, T2, T3], example: "T2" }
+        qr_eligible: { type: boolean, description: "True hanya apabila verification_status == TERVERIFIKASI dan ltmnu_code terisi" }
+        public_profile_url: { type: string, format: uri, example: "https://takmirdigital.ltmnukotatangerang.com/profil/LTMNU-MA-T2%20367101100100001" }
         slug: { type: string }
         custom_domain: { type: string, nullable: true }
         custom_domain_status: { type: string, enum: [CONFIGURED, NOT_CONFIGURED] }

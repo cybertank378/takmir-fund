@@ -67,6 +67,7 @@ func main() {
 	uc := usecase.NewTenantUseCase(repo).
 		WithDirectoryClient(dirClient).
 		WithMasterReader(masterReader).
+		WithPublicBaseURL(cfg.TakmirDigitalPublicURL).
 		WithCacheInvalidator(slugInvalidator).
 		WithDemoConfig(usecase.DemoConfig{
 			Enabled:    cfg.DemoModeEnabled,

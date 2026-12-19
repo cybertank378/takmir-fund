@@ -69,6 +69,7 @@ func NewDirectoryReader(pool *pgxpool.Pool, httpBaseURL string, cacheTTL time.Du
 
 // DemoMasterProfile returns complete TakmirDigital-compatible metadata for the 2 deterministic demo tenants.
 func DemoMasterProfile(mosqueID uuid.UUID) (entity.MasterMosqueProfile, bool) {
+	demoVerifiedAt := time.Date(2026, 1, 15, 8, 0, 0, 0, time.UTC)
 	switch mosqueID {
 	case demoActiveID:
 		simas := "01.4.11.05.01.000012"
@@ -76,20 +77,24 @@ func DemoMasterProfile(mosqueID uuid.UUID) (entity.MasterMosqueProfile, bool) {
 		capVal := 1500
 		lat := -6.178306
 		lng := 106.631889
+		verifiedAt := demoVerifiedAt
+		publishedAt := demoVerifiedAt
+		code := "LTMNU-MA-T2 367101100100001"
+		qrEligible, publicURL := entity.ResolveMosqueQRMetadata(entity.DefaultTakmirDigitalPublicURL, code, "TERVERIFIKASI")
 		return entity.MasterMosqueProfile{
 			MosqueID:             demoActiveID,
-			LTMNUCode:            "T1-36.71.01.1001-M-00001",
+			LTMNUCode:            code,
 			MosqueName:           "Masjid Agung Al-Ikhlas (Demo)",
 			PopularName:          "Masjid Al-Ikhlas Kisamaun",
 			MosqueType:           "MASJID",
 			SimasRegistered:      true,
 			SimasNumber:          &simas,
 			FoundedYear:          &founded,
-			DistrictCode:         "36.71.01",
+			DistrictCode:         "367101",
 			DistrictName:         "Tangerang",
-			SubDistrictCode:      "36.71.01.1001",
+			SubDistrictCode:      "3671011001",
 			SubDistrictName:      "Sukarasa",
-			FullAddress:          "Jl. Kisamaun No. 1, Kel. Sukarasa, Kec. Tangerang, Kota Tangerang 15111",
+			FullAddress:          "Jl. Kisamaun No. 1, Kel. Sukarasa, Kec. Tangerang, Kota Tangerang",
 			PostalCode:           "15111",
 			Phone:                "021-5523100",
 			Email:                "dkm@al-ikhlas.demo.id",
@@ -104,6 +109,11 @@ func DemoMasterProfile(mosqueID uuid.UUID) (entity.MasterMosqueProfile, bool) {
 			CompletionPercentage: 100,
 			VerificationStatus:   "TERVERIFIKASI",
 			PublicationStatus:    "DISETUJUI",
+			VerifiedAt:           &verifiedAt,
+			PublishedAt:          &publishedAt,
+			LTMNUTier:            entity.ParseLTMNUTier(code, "TERVERIFIKASI", "DISETUJUI"),
+			QREligible:           qrEligible,
+			PublicProfileURL:     publicURL,
 		}, true
 	case demoPendingID:
 		simas := "01.4.11.05.01.000045"
@@ -111,20 +121,23 @@ func DemoMasterProfile(mosqueID uuid.UUID) (entity.MasterMosqueProfile, bool) {
 		capVal := 250
 		lat := -6.176510
 		lng := 106.630120
+		verifiedAt := demoVerifiedAt
+		code := "LTMNU-MU-T1 367101100200002"
+		qrEligible, publicURL := entity.ResolveMosqueQRMetadata(entity.DefaultTakmirDigitalPublicURL, code, "TERVERIFIKASI")
 		return entity.MasterMosqueProfile{
 			MosqueID:             demoPendingID,
-			LTMNUCode:            "T1-36.71.01.1002-S-00002",
+			LTMNUCode:            code,
 			MosqueName:           "Musholla An-Nur (Demo)",
 			PopularName:          "Musholla An-Nur Pasar Lama",
 			MosqueType:           "MUSHOLLA",
 			SimasRegistered:      true,
 			SimasNumber:          &simas,
 			FoundedYear:          &founded,
-			DistrictCode:         "36.71.01",
+			DistrictCode:         "367101",
 			DistrictName:         "Tangerang",
-			SubDistrictCode:      "36.71.01.1002",
+			SubDistrictCode:      "3671011002",
 			SubDistrictName:      "Sukasari",
-			FullAddress:          "Jl. Ki Samaun Gg. An-Nur No. 12, Kel. Sukasari, Kec. Tangerang, Kota Tangerang 15118",
+			FullAddress:          "Jl. Ki Samaun Gg. An-Nur No. 12, Kel. Sukasari, Kec. Tangerang, Kota Tangerang",
 			PostalCode:           "15118",
 			Phone:                "021-5523200",
 			Email:                "takmir@annur.demo.id",
@@ -138,7 +151,12 @@ func DemoMasterProfile(mosqueID uuid.UUID) (entity.MasterMosqueProfile, bool) {
 			BuildingStatus:       "Permanen",
 			CompletionPercentage: 95,
 			VerificationStatus:   "TERVERIFIKASI",
-			PublicationStatus:    "DISETUJUI",
+			PublicationStatus:    "MENUNGGU_PERSETUJUAN",
+			VerifiedAt:           &verifiedAt,
+			PublishedAt:          nil,
+			LTMNUTier:            entity.ParseLTMNUTier(code, "TERVERIFIKASI", "MENUNGGU_PERSETUJUAN"),
+			QREligible:           qrEligible,
+			PublicProfileURL:     publicURL,
 		}, true
 	default:
 		return entity.MasterMosqueProfile{}, false
@@ -274,7 +292,9 @@ SELECT
 	COALESCE(m.building_status, ''),
 	COALESCE(m.completion_percentage, 0),
 	COALESCE(m.verification_status::text, ''),
-	COALESCE(m.publication_status::text, '')
+	COALESCE(m.publication_status::text, ''),
+	m.verified_at,
+	m.published_at
 FROM mosques m
 LEFT JOIN districts d ON d.code = m.district_code
 LEFT JOIN sub_districts sd ON sd.code = m.sub_district_code
@@ -532,7 +552,25 @@ func parseMasterProfileFromMap(m map[string]any, fallbackID uuid.UUID) entity.Ma
 		CompletionPercentage: extractInt(m, "completionPercentage", "completion_percentage"),
 		VerificationStatus:   extractStr(m, "verificationStatus", "verification_status"),
 		PublicationStatus:    extractStr(m, "publicationStatus", "publication_status"),
+		VerifiedAt:           extractTimePtr(m, "verifiedAt", "verified_at"),
+		PublishedAt:          extractTimePtr(m, "publishedAt", "published_at"),
 	}
+}
+
+func extractTimePtr(m map[string]any, keys ...string) *time.Time {
+	for _, k := range keys {
+		raw := extractStr(m, k)
+		if raw == "" {
+			continue
+		}
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05.999", "2006-01-02 15:04:05"} {
+			if t, err := time.Parse(layout, raw); err == nil {
+				u := t.UTC()
+				return &u
+			}
+		}
+	}
+	return nil
 }
 
 func scanMasterProfile(rows pgx.Rows) (entity.MasterMosqueProfile, error) {
@@ -569,6 +607,8 @@ func scanMasterProfileRow(row pgx.Row) (entity.MasterMosqueProfile, error) {
 		&p.CompletionPercentage,
 		&p.VerificationStatus,
 		&p.PublicationStatus,
+		&p.VerifiedAt,
+		&p.PublishedAt,
 	)
 	return p, err
 }
