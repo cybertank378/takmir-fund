@@ -43,6 +43,11 @@ type GetTenantBySlugRequest struct {
 	Slug string `json:"slug"`
 }
 
+// GetTenantByDomainRequest mirrors tenant.v1.GetTenantByDomainRequest.
+type GetTenantByDomainRequest struct {
+	Domain string `json:"domain"`
+}
+
 // TenantConfigResponse mirrors tenant.v1.TenantConfigResponse.
 type TenantConfigResponse struct {
 	TenantID                  string `json:"tenant_id"`
@@ -52,6 +57,8 @@ type TenantConfigResponse struct {
 	PublicTransparencyEnabled bool   `json:"public_transparency_enabled"`
 	Status                    string `json:"status"`
 	PaymentGatewayConfigJSON  string `json:"payment_gateway_config_json"`
+	PlanCode                  string `json:"plan_code"`
+	SubscriptionStatus        string `json:"subscription_status"`
 }
 
 // VerifyMembershipRequest mirrors tenant.v1.VerifyMembershipRequest.
@@ -71,6 +78,7 @@ type VerifyMembershipResponse struct {
 type TenantServiceServer interface {
 	GetTenantConfig(context.Context, *GetTenantConfigRequest) (*TenantConfigResponse, error)
 	GetTenantBySlug(context.Context, *GetTenantBySlugRequest) (*TenantConfigResponse, error)
+	GetTenantByDomain(context.Context, *GetTenantByDomainRequest) (*TenantConfigResponse, error)
 	VerifyMembership(context.Context, *VerifyMembershipRequest) (*VerifyMembershipResponse, error)
 }
 
@@ -103,6 +111,15 @@ func (s *Server) GetTenantConfig(ctx context.Context, req *GetTenantConfigReques
 		return nil, status.Errorf(codes.Internal, "get tenant config: %v", err)
 	}
 
+	planCode := cfg.PlanCode
+	if planCode == "" {
+		planCode = "FREE"
+	}
+	subStatus := cfg.SubscriptionStatus
+	if subStatus == "" {
+		subStatus = "ACTIVE"
+	}
+
 	return &TenantConfigResponse{
 		TenantID:                  cfg.TenantID.String(),
 		Slug:                      cfg.Slug,
@@ -111,6 +128,8 @@ func (s *Server) GetTenantConfig(ctx context.Context, req *GetTenantConfigReques
 		PublicTransparencyEnabled: cfg.PublicTransparencyEnabled,
 		Status:                    string(cfg.Status),
 		PaymentGatewayConfigJSON:  string(cfg.PaymentGatewayConfig),
+		PlanCode:                  planCode,
+		SubscriptionStatus:        subStatus,
 	}, nil
 }
 
@@ -125,6 +144,15 @@ func (s *Server) GetTenantBySlug(ctx context.Context, req *GetTenantBySlugReques
 		}
 		return nil, status.Errorf(codes.Internal, "get tenant by slug: %v", err)
 	}
+	planCode := cfg.PlanCode
+	if planCode == "" {
+		planCode = "FREE"
+	}
+	subStatus := cfg.SubscriptionStatus
+	if subStatus == "" {
+		subStatus = "ACTIVE"
+	}
+
 	return &TenantConfigResponse{
 		TenantID:                  cfg.TenantID.String(),
 		Slug:                      cfg.Slug,
@@ -133,6 +161,40 @@ func (s *Server) GetTenantBySlug(ctx context.Context, req *GetTenantBySlugReques
 		PublicTransparencyEnabled: cfg.PublicTransparencyEnabled,
 		Status:                    string(cfg.Status),
 		PaymentGatewayConfigJSON:  string(cfg.PaymentGatewayConfig),
+		PlanCode:                  planCode,
+		SubscriptionStatus:        subStatus,
+	}, nil
+}
+
+func (s *Server) GetTenantByDomain(ctx context.Context, req *GetTenantByDomainRequest) (*TenantConfigResponse, error) {
+	cfg, err := s.uc.GetTenantByDomain(ctx, req.Domain)
+	if err != nil {
+		if errors.Is(err, domain.ErrInvalidCustomDomain) {
+			return nil, status.Error(codes.InvalidArgument, "invalid domain")
+		}
+		if errors.Is(err, domain.ErrDomainNotVerified) || errors.Is(err, domain.ErrTenantNotFound) {
+			return nil, status.Error(codes.NotFound, "verified custom domain not found")
+		}
+		return nil, status.Errorf(codes.Internal, "get tenant by domain: %v", err)
+	}
+	planCode := cfg.PlanCode
+	if planCode == "" {
+		planCode = "FREE"
+	}
+	subStatus := cfg.SubscriptionStatus
+	if subStatus == "" {
+		subStatus = "ACTIVE"
+	}
+	return &TenantConfigResponse{
+		TenantID:                  cfg.TenantID.String(),
+		Slug:                      cfg.Slug,
+		Timezone:                  cfg.Timezone,
+		ApprovalThreshold:         cfg.ApprovalThreshold,
+		PublicTransparencyEnabled: cfg.PublicTransparencyEnabled,
+		Status:                    string(cfg.Status),
+		PaymentGatewayConfigJSON:  string(cfg.PaymentGatewayConfig),
+		PlanCode:                  planCode,
+		SubscriptionStatus:        subStatus,
 	}, nil
 }
 
@@ -212,12 +274,31 @@ func getTenantBySlugHandler(srv any, ctx context.Context, dec func(any) error, i
 	return interceptor(ctx, in, info, handler)
 }
 
+func getTenantByDomainHandler(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+	in := new(GetTenantByDomainRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantServiceServer).GetTenantByDomain(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/" + ServiceName + "/GetTenantByDomain",
+	}
+	handler := func(ctx context.Context, req any) (any, error) {
+		return srv.(TenantServiceServer).GetTenantByDomain(ctx, req.(*GetTenantByDomainRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 var tenantServiceDesc = grpc.ServiceDesc{
 	ServiceName: ServiceName,
 	HandlerType: (*TenantServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{MethodName: "GetTenantConfig", Handler: getTenantConfigHandler},
 		{MethodName: "GetTenantBySlug", Handler: getTenantBySlugHandler},
+		{MethodName: "GetTenantByDomain", Handler: getTenantByDomainHandler},
 		{MethodName: "VerifyMembership", Handler: verifyMembershipHandler},
 	},
 	Streams:  []grpc.StreamDesc{},

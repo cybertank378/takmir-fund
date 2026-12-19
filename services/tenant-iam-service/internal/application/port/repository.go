@@ -2,11 +2,18 @@ package port
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/masjidfin/backend/services/tenant-iam-service/internal/domain/entity"
 )
+
+// DNSResolverPort abstracts DNS CNAME & TXT lookups for custom domain verification.
+type DNSResolverPort interface {
+	LookupCNAME(ctx context.Context, host string) (string, error)
+	LookupTXT(ctx context.Context, host string) ([]string, error)
+}
 
 // TenantRepository defines persistence operations for tenant_iam_db.
 // All implementations MUST enforce PostgreSQL RLS via database.TxManager.WithTenantTx.
@@ -20,6 +27,12 @@ type TenantRepository interface {
 
 	// GetTenantBySlug resolves a public mosque slug to its tenant configuration (RLS-safe lookup).
 	GetTenantBySlug(ctx context.Context, slug string) (*entity.TenantConfig, error)
+
+	// GetTenantByCustomDomain resolves a VERIFIED custom domain to its tenant configuration (RLS-safe lookup).
+	GetTenantByCustomDomain(ctx context.Context, customDomain string) (*entity.TenantConfig, error)
+
+	// UpdateCustomDomainState atomically updates custom_domain, status, verify_token, and verified_at for the tenant in ctx.
+	UpdateCustomDomainState(ctx context.Context, tenantID uuid.UUID, customDomain *string, status string, verifyToken *string, verifiedAt *time.Time) (*entity.TenantConfig, error)
 
 	// UpdateTenantConfig updates mutable fields of tenant_configs for the tenant in ctx.
 	UpdateTenantConfig(ctx context.Context, cfg entity.TenantConfig) (*entity.TenantConfig, error)
@@ -50,4 +63,16 @@ type TenantRepository interface {
 
 	// CreateSubscriptionUpgradeRequest records a tenant's plan upgrade request and writes an outbox event.
 	CreateSubscriptionUpgradeRequest(ctx context.Context, req entity.SubscriptionUpgradeRequest, eventPayload []byte) (*entity.SubscriptionUpgradeRequest, error)
+
+	// ListMySubscriptionUpgrades returns upgrade requests for the current tenant (RLS-enforced).
+	ListMySubscriptionUpgrades(ctx context.Context) ([]entity.SubscriptionUpgradeRequest, error)
+
+	// ListSubscriptionUpgrades returns paginated upgrade requests across all tenants (SUPER_ADMIN only).
+	ListSubscriptionUpgrades(ctx context.Context, status string, page, limit int) (*entity.SubscriptionUpgradeListResult, error)
+
+	// ReviewSubscriptionUpgrade atomically approves or rejects an upgrade request, updates subscriptions on APPROVE, and writes outbox audit event.
+	ReviewSubscriptionUpgrade(ctx context.Context, requestID uuid.UUID, action string, reviewerID uuid.UUID, notes string) (*entity.SubscriptionUpgradeRequest, error)
+
+	// UpsertTenantSubscription directly updates a tenant's subscription tier/status (SUPER_ADMIN only).
+	UpsertTenantSubscription(ctx context.Context, sub entity.Subscription) (*entity.Subscription, error)
 }

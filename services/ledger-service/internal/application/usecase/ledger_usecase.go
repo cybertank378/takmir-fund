@@ -712,10 +712,14 @@ func (uc *LedgerUseCase) ListClosedFiscalPeriods(ctx context.Context) ([]entity.
 	return uc.repo.ListClosedFiscalPeriods(ctx)
 }
 
-// ListReconciliations returns imported bank mutation rows for the current tenant.
+// ListReconciliations returns imported bank mutation rows for the current tenant (PRO/ENTERPRISE).
 func (uc *LedgerUseCase) ListReconciliations(ctx context.Context, status string) ([]entity.BankReconciliationItem, error) {
-	if _, ok := tenantctx.TenantID(ctx); !ok {
+	tenantID, ok := tenantctx.TenantID(ctx)
+	if !ok {
 		return nil, domain.ErrMissingTenantID
+	}
+	if err := uc.requireProOrEnterprise(ctx, tenantID, "Fitur Rekonsiliasi Bank memerlukan paket PRO atau ENTERPRISE."); err != nil {
+		return nil, err
 	}
 	st := strings.ToUpper(strings.TrimSpace(status))
 	if st != "" && st != string(entity.ReconciliationUnmatched) && st != string(entity.ReconciliationMatched) {
@@ -724,10 +728,13 @@ func (uc *LedgerUseCase) ListReconciliations(ctx context.Context, status string)
 	return uc.repo.ListReconciliations(ctx, st)
 }
 
-// ImportReconciliations persists a batch of bank statement CSV mutation rows (OWNER or TREASURER).
+// ImportReconciliations persists a batch of bank statement CSV mutation rows (OWNER or TREASURER, PRO/ENTERPRISE).
 func (uc *LedgerUseCase) ImportReconciliations(ctx context.Context, in ImportReconciliationsInput) ([]entity.BankReconciliationItem, error) {
 	tenantID, userID, err := uc.requireWriterRole(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := uc.requireProOrEnterprise(ctx, tenantID, "Fitur Rekonsiliasi Bank memerlukan paket PRO atau ENTERPRISE."); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(in.IdempotencyKey) == "" {
@@ -775,10 +782,13 @@ func (uc *LedgerUseCase) ImportReconciliations(ctx context.Context, in ImportRec
 	return uc.repo.ImportReconciliations(ctx, idemKey, items)
 }
 
-// MatchReconciliation manually links a bank mutation row to a POSTED journal entry (OWNER or TREASURER).
+// MatchReconciliation manually links a bank mutation row to a POSTED journal entry (OWNER or TREASURER, PRO/ENTERPRISE).
 func (uc *LedgerUseCase) MatchReconciliation(ctx context.Context, reconciliationID, journalID uuid.UUID) (*entity.BankReconciliationItem, error) {
-	_, userID, err := uc.requireWriterRole(ctx)
+	tenantID, userID, err := uc.requireWriterRole(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := uc.requireProOrEnterprise(ctx, tenantID, "Fitur Rekonsiliasi Bank memerlukan paket PRO atau ENTERPRISE."); err != nil {
 		return nil, err
 	}
 	if reconciliationID == uuid.Nil || journalID == uuid.Nil {
@@ -787,13 +797,35 @@ func (uc *LedgerUseCase) MatchReconciliation(ctx context.Context, reconciliation
 	return uc.repo.MatchReconciliation(ctx, reconciliationID, journalID, userID)
 }
 
-// AutoMatchReconciliations automatically matches unmatched bank mutations against POSTED journals (OWNER or TREASURER).
+// AutoMatchReconciliations automatically matches unmatched bank mutations against POSTED journals (OWNER or TREASURER, PRO/ENTERPRISE).
 func (uc *LedgerUseCase) AutoMatchReconciliations(ctx context.Context) (*entity.AutoMatchResult, error) {
-	_, userID, err := uc.requireWriterRole(ctx)
+	tenantID, userID, err := uc.requireWriterRole(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if err := uc.requireProOrEnterprise(ctx, tenantID, "Fitur Rekonsiliasi Bank memerlukan paket PRO atau ENTERPRISE."); err != nil {
+		return nil, err
+	}
 	return uc.repo.AutoMatchReconciliations(ctx, userID)
+}
+
+func (uc *LedgerUseCase) requireProOrEnterprise(ctx context.Context, tenantID uuid.UUID, msg string) error {
+	if uc.tenantClient == nil {
+		return nil
+	}
+	plan, err := uc.tenantClient.GetTenantPlan(ctx, tenantID)
+	if err != nil {
+		return fmt.Errorf("get tenant plan: %w", err)
+	}
+	code := strings.ToUpper(strings.TrimSpace(plan.PlanCode))
+	status := strings.ToUpper(strings.TrimSpace(plan.SubscriptionStatus))
+	if status == "" {
+		status = "ACTIVE"
+	}
+	if (code != "PRO" && code != "ENTERPRISE") || (status != "ACTIVE" && status != "TRIAL") {
+		return fmt.Errorf("%w: %s", domain.ErrPlanUpgradeRequired, msg)
+	}
+	return nil
 }
 
 func (uc *LedgerUseCase) requireDraftWriterRole(ctx context.Context) (uuid.UUID, uuid.UUID, error) {

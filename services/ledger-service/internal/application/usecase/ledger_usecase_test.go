@@ -16,12 +16,26 @@ import (
 )
 
 type fakeTenantClient struct {
-	threshold int64
-	roles     map[uuid.UUID]string
+	threshold          int64
+	planCode           string
+	subscriptionStatus string
+	roles              map[uuid.UUID]string
 }
 
 func (f *fakeTenantClient) GetApprovalThreshold(_ context.Context, _ uuid.UUID) (int64, error) {
 	return f.threshold, nil
+}
+
+func (f *fakeTenantClient) GetTenantPlan(_ context.Context, _ uuid.UUID) (port.TenantPlan, error) {
+	plan := f.planCode
+	if plan == "" {
+		plan = "PRO"
+	}
+	status := f.subscriptionStatus
+	if status == "" {
+		status = "ACTIVE"
+	}
+	return port.TenantPlan{PlanCode: plan, SubscriptionStatus: status}, nil
 }
 
 func (f *fakeTenantClient) VerifyMembership(_ context.Context, _, userID uuid.UUID) (port.FinanceMembership, error) {
@@ -609,5 +623,64 @@ func TestPhase7AFundsAccountsDraftRejectPeriodsAndReconciliation(t *testing.T) {
 	autoRes, err := uc.AutoMatchReconciliations(treasurerCtx)
 	if err != nil || autoRes.MatchedCount != 1 {
 		t.Fatalf("AutoMatchReconciliations = (%+v, %v)", autoRes, err)
+	}
+}
+
+func TestBankReconciliationPlanGating(t *testing.T) {
+	tenantID := uuid.Must(uuid.NewV7())
+	ownerID := uuid.Must(uuid.NewV7())
+	ctx := tenantctx.WithUserID(tenantctx.WithTenantID(context.Background(), tenantID), ownerID)
+
+	newUC := func(plan, status string) *usecase.LedgerUseCase {
+		repo := &fakeLedgerRepo{
+			funds:           map[uuid.UUID]entity.Fund{},
+			accounts:        map[uuid.UUID]entity.Account{},
+			journals:        map[uuid.UUID]entity.JournalEntry{},
+			reconciliations: map[uuid.UUID]entity.BankReconciliationItem{},
+		}
+		tc := &fakeTenantClient{
+			planCode:           plan,
+			subscriptionStatus: status,
+			roles:              map[uuid.UUID]string{ownerID: "OWNER"},
+		}
+		return usecase.NewLedgerUseCase(repo, tc)
+	}
+
+	// 1. FREE plan blocked with ErrPlanUpgradeRequired on all reconciliation endpoints
+	freeUC := newUC("FREE", "ACTIVE")
+	if _, err := freeUC.ListReconciliations(ctx, ""); !errors.Is(err, domain.ErrPlanUpgradeRequired) {
+		t.Fatalf("FREE ListReconciliations = %v, want ErrPlanUpgradeRequired", err)
+	}
+	if _, err := freeUC.ImportReconciliations(ctx, usecase.ImportReconciliationsInput{
+		IdempotencyKey: "k-free",
+		Rows:           []usecase.ReconciliationRowInput{{Description: "Mutasi", Amount: 10000, Direction: entity.ReconciliationInflow}},
+	}); !errors.Is(err, domain.ErrPlanUpgradeRequired) {
+		t.Fatalf("FREE ImportReconciliations = %v, want ErrPlanUpgradeRequired", err)
+	}
+	if _, err := freeUC.MatchReconciliation(ctx, uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())); !errors.Is(err, domain.ErrPlanUpgradeRequired) {
+		t.Fatalf("FREE MatchReconciliation = %v, want ErrPlanUpgradeRequired", err)
+	}
+	if _, err := freeUC.AutoMatchReconciliations(ctx); !errors.Is(err, domain.ErrPlanUpgradeRequired) {
+		t.Fatalf("FREE AutoMatchReconciliations = %v, want ErrPlanUpgradeRequired", err)
+	}
+
+	// 2. PRO with PAST_DUE blocked
+	pastDueUC := newUC("PRO", "PAST_DUE")
+	if _, err := pastDueUC.ListReconciliations(ctx, ""); !errors.Is(err, domain.ErrPlanUpgradeRequired) {
+		t.Fatalf("PRO PAST_DUE ListReconciliations = %v, want ErrPlanUpgradeRequired", err)
+	}
+
+	// 3. PRO ACTIVE and ENTERPRISE ACTIVE succeed
+	for _, plan := range []string{"PRO", "ENTERPRISE"} {
+		entitledUC := newUC(plan, "ACTIVE")
+		if _, err := entitledUC.ListReconciliations(ctx, ""); err != nil {
+			t.Fatalf("%s ACTIVE ListReconciliations = %v, want nil", plan, err)
+		}
+		if _, err := entitledUC.ImportReconciliations(ctx, usecase.ImportReconciliationsInput{
+			IdempotencyKey: "k-" + plan,
+			Rows:           []usecase.ReconciliationRowInput{{Description: "Mutasi", Amount: 10000, Direction: entity.ReconciliationInflow}},
+		}); err != nil {
+			t.Fatalf("%s ACTIVE ImportReconciliations = %v, want nil", plan, err)
+		}
 	}
 }

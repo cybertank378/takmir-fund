@@ -28,7 +28,24 @@ const (
 	EventTenantCreated = "masjidfin.tenant.created"
 	// EventSubscriptionUpgradeRequested is published via Outbox to notify SUPER_ADMIN of plan upgrades.
 	EventSubscriptionUpgradeRequested = "masjidfin.tenant.subscription_upgrade_requested"
+	// EventSubscriptionUpdated is published via Outbox whenever a tenant subscription plan/status changes.
+	EventSubscriptionUpdated = "masjidfin.tenant.subscription_updated"
 )
+
+// ReviewSubscriptionUpgradeInput holds SUPER_ADMIN review parameters for an upgrade request.
+type ReviewSubscriptionUpgradeInput struct {
+	RequestID uuid.UUID
+	Action    string // APPROVE | REJECT
+	Notes     string
+}
+
+// UpdateTenantSubscriptionInput holds direct SUPER_ADMIN billing update parameters.
+type UpdateTenantSubscriptionInput struct {
+	TenantID         uuid.UUID
+	PlanCode         entity.PlanCode
+	Status           entity.SubscriptionStatus
+	CurrentPeriodEnd *time.Time
+}
 
 // SubscriptionUpgradeInput holds parameters for OWNER plan upgrade requests.
 type SubscriptionUpgradeInput struct {
@@ -68,24 +85,50 @@ type MembershipVerification struct {
 	FinanceRole entity.FinanceRole
 }
 
-// SlugCacheInvalidator invalidates cached tenant slug entries (e.g. in Redis / api-gateway).
+// SlugCacheInvalidator invalidates cached tenant slug & custom domain entries (e.g. in Redis / api-gateway).
 type SlugCacheInvalidator interface {
 	InvalidateSlug(ctx context.Context, slug string) error
+	InvalidateDomain(ctx context.Context, customDomain string) error
 }
 
 // TenantUseCase orchestrates tenant financial configuration and RBAC membership operations.
 type TenantUseCase struct {
-	repo             port.TenantRepository
-	directoryClient  takmir.DirectoryClient
-	masterReader     takmir.MasterMosqueReader
-	cacheInvalidator SlugCacheInvalidator
-	publicBaseURL    string
-	demoCfg          DemoConfig
+	repo              port.TenantRepository
+	directoryClient   takmir.DirectoryClient
+	masterReader      takmir.MasterMosqueReader
+	cacheInvalidator  SlugCacheInvalidator
+	dnsResolver       port.DNSResolverPort
+	publicBaseURL     string
+	baseDomain        string
+	cnameTargetDomain string
+	demoCfg           DemoConfig
 }
 
 // NewTenantUseCase constructs a TenantUseCase.
 func NewTenantUseCase(repo port.TenantRepository) *TenantUseCase {
-	return &TenantUseCase{repo: repo, publicBaseURL: entity.DefaultTakmirDigitalPublicURL}
+	return &TenantUseCase{
+		repo:              repo,
+		publicBaseURL:     entity.DefaultTakmirDigitalPublicURL,
+		baseDomain:        "ltmnukotatangerang.com",
+		cnameTargetDomain: "cname.ltmnukotatangerang.com",
+	}
+}
+
+// WithDNSResolver attaches a DNSResolverPort implementation (defaults to net.Resolver 4s timeout).
+func (uc *TenantUseCase) WithDNSResolver(r port.DNSResolverPort) *TenantUseCase {
+	uc.dnsResolver = r
+	return uc
+}
+
+// WithCustomDomainConfig configures the internal base domain and CNAME target domain for DNS verification.
+func (uc *TenantUseCase) WithCustomDomainConfig(baseDomain, cnameTarget string) *TenantUseCase {
+	if b := strings.ToLower(strings.Trim(strings.TrimSpace(baseDomain), ".")); b != "" {
+		uc.baseDomain = b
+	}
+	if c := strings.ToLower(strings.Trim(strings.TrimSpace(cnameTarget), ".")); c != "" {
+		uc.cnameTargetDomain = c
+	}
+	return uc
 }
 
 // WithPublicBaseURL sets the TakmirDigital public base URL used to build official QR profile links.
@@ -475,9 +518,13 @@ func (uc *TenantUseCase) enrichProfile(
 	if subStatus == "" {
 		subStatus = "ACTIVE"
 	}
-	domainStatus := "NOT_CONFIGURED"
-	if cfg.CustomDomain != nil && strings.TrimSpace(*cfg.CustomDomain) != "" {
-		domainStatus = "CONFIGURED"
+	domainStatus := strings.TrimSpace(cfg.CustomDomainStatus)
+	if domainStatus == "" {
+		if cfg.CustomDomain != nil && strings.TrimSpace(*cfg.CustomDomain) != "" {
+			domainStatus = string(entity.CustomDomainPendingDNS)
+		} else {
+			domainStatus = string(entity.CustomDomainUnconfigured)
+		}
 	}
 
 	out := &entity.EnrichedTenantProfile{
@@ -493,6 +540,9 @@ func (uc *TenantUseCase) enrichProfile(
 		Slug:                      cfg.Slug,
 		CustomDomain:              cfg.CustomDomain,
 		CustomDomainStatus:        domainStatus,
+		CustomDomainVerifyToken:   cfg.CustomDomainVerifyToken,
+		CustomDomainVerifiedAt:    cfg.CustomDomainVerifiedAt,
+		CNAMETargetDomain:         uc.resolvedCNAMETarget(),
 		Timezone:                  cfg.Timezone,
 		ApprovalThreshold:         cfg.ApprovalThreshold,
 		PublicTransparencyEnabled: cfg.PublicTransparencyEnabled,
@@ -726,6 +776,22 @@ func (uc *TenantUseCase) UpdateTenantConfig(ctx context.Context, in UpdateTenant
 		current.PublicTransparencyEnabled = *in.PublicTransparencyEnabled
 	}
 	if in.CustomDomain != nil {
+		trimmed := strings.TrimSpace(*in.CustomDomain)
+		if trimmed != "" {
+			planCode := current.PlanCode
+			subStatus := current.SubscriptionStatus
+			if full, getErr := uc.repo.GetTenantByID(ctx, current.TenantID); getErr == nil && full != nil {
+				if full.PlanCode != "" {
+					planCode = full.PlanCode
+				}
+				if full.SubscriptionStatus != "" {
+					subStatus = full.SubscriptionStatus
+				}
+			}
+			if !entity.CanUseFeature(entity.NormalizePlanCode(planCode), subStatus, "custom_domain") {
+				return nil, fmt.Errorf("Fitur Custom Domain memerlukan paket PRO atau ENTERPRISE: %w", domain.ErrPlanUpgradeRequired)
+			}
+		}
 		current.CustomDomain = in.CustomDomain
 	}
 
@@ -768,6 +834,35 @@ func (uc *TenantUseCase) UpsertMember(ctx context.Context, in UpsertMemberInput)
 	isActive := true
 	if in.IsActive != nil {
 		isActive = *in.IsActive
+	}
+
+	// Enforce SaaS plan active member quota (FREE=3, PRO=15, ENTERPRISE=unlimited) before adding or reactivating a member.
+	if isActive {
+		plan := entity.PlanFree
+		if cfg, cfgErr := uc.repo.GetTenantByID(ctx, tenantID); cfgErr == nil && cfg != nil && cfg.PlanCode != "" {
+			plan = entity.NormalizePlanCode(cfg.PlanCode)
+		} else if cfg, cfgErr := uc.repo.GetTenantConfig(ctx); cfgErr == nil && cfg != nil && cfg.PlanCode != "" {
+			plan = entity.NormalizePlanCode(cfg.PlanCode)
+		}
+		if maxMembers := entity.MaxActiveMembers(plan); maxMembers > 0 {
+			existingMembers, listErr := uc.repo.ListMembers(ctx)
+			if listErr != nil {
+				return nil, fmt.Errorf("check member quota: %w", listErr)
+			}
+			activeCount := 0
+			alreadyActive := false
+			for _, m := range existingMembers {
+				if m.IsActive {
+					activeCount++
+					if m.UserID == in.UserID {
+						alreadyActive = true
+					}
+				}
+			}
+			if !alreadyActive && activeCount >= maxMembers {
+				return nil, fmt.Errorf("Kuota pengurus aktif paket %s maksimal %d orang. Silakan upgrade ke PRO atau ENTERPRISE: %w", plan, maxMembers, domain.ErrMemberQuotaExceeded)
+			}
+		}
 	}
 
 	return uc.repo.UpsertMember(ctx, entity.FinanceMember{
@@ -928,6 +1023,75 @@ func (uc *TenantUseCase) RequestSubscriptionUpgrade(ctx context.Context, in Subs
 	}
 
 	return uc.repo.CreateSubscriptionUpgradeRequest(ctx, req, payload)
+}
+
+// ListMySubscriptionUpgrades returns the current tenant's subscription upgrade history (OWNER or SUPER_ADMIN).
+func (uc *TenantUseCase) ListMySubscriptionUpgrades(ctx context.Context) ([]entity.SubscriptionUpgradeRequest, error) {
+	if _, ok := tenantctx.TenantID(ctx); !ok {
+		return nil, domain.ErrMissingTenantID
+	}
+	if err := uc.requireOwnerOrSuperAdmin(ctx); err != nil {
+		return nil, err
+	}
+	return uc.repo.ListMySubscriptionUpgrades(ctx)
+}
+
+// ListSubscriptionUpgrades lists all tenants' subscription upgrade requests (SUPER_ADMIN only).
+func (uc *TenantUseCase) ListSubscriptionUpgrades(ctx context.Context, status string, page, limit int) (*entity.SubscriptionUpgradeListResult, error) {
+	if err := requireSuperAdmin(ctx); err != nil {
+		return nil, err
+	}
+	st := strings.ToUpper(strings.TrimSpace(status))
+	if st != "" && st != "PENDING" && st != "APPROVED" && st != "REJECTED" {
+		return nil, domain.ErrInvalidReviewAction
+	}
+	return uc.repo.ListSubscriptionUpgrades(ctx, st, page, limit)
+}
+
+// ReviewSubscriptionUpgrade approves or rejects a tenant upgrade request atomically (SUPER_ADMIN only).
+func (uc *TenantUseCase) ReviewSubscriptionUpgrade(ctx context.Context, in ReviewSubscriptionUpgradeInput) (*entity.SubscriptionUpgradeRequest, error) {
+	if err := requireSuperAdmin(ctx); err != nil {
+		return nil, err
+	}
+	if in.RequestID == uuid.Nil {
+		return nil, domain.ErrUpgradeRequestNotFound
+	}
+	action := strings.ToUpper(strings.TrimSpace(in.Action))
+	if action != "APPROVE" && action != "REJECT" {
+		return nil, domain.ErrInvalidReviewAction
+	}
+	reviewerID, _ := tenantctx.UserID(ctx)
+	if reviewerID == uuid.Nil {
+		reviewerID = uuid.Must(uuid.NewV7())
+	}
+	return uc.repo.ReviewSubscriptionUpgrade(ctx, in.RequestID, action, reviewerID, strings.TrimSpace(in.Notes))
+}
+
+// UpdateTenantSubscription directly updates a tenant's plan_code & status (SUPER_ADMIN only).
+func (uc *TenantUseCase) UpdateTenantSubscription(ctx context.Context, in UpdateTenantSubscriptionInput) (*entity.Subscription, error) {
+	if err := requireSuperAdmin(ctx); err != nil {
+		return nil, err
+	}
+	if in.TenantID == uuid.Nil {
+		return nil, domain.ErrMissingTenantID
+	}
+	plan := entity.PlanCode(strings.ToUpper(strings.TrimSpace(string(in.PlanCode))))
+	if !plan.IsValid() {
+		return nil, domain.ErrInvalidPlanCode
+	}
+	subStatus := entity.SubscriptionStatus(strings.ToUpper(strings.TrimSpace(string(in.Status))))
+	if subStatus == "" {
+		subStatus = entity.SubStatusActive
+	}
+	if !subStatus.IsValid() {
+		return nil, domain.ErrInvalidSubscriptionStatus
+	}
+	return uc.repo.UpsertTenantSubscription(ctx, entity.Subscription{
+		TenantID:         in.TenantID,
+		PlanCode:         string(plan),
+		Status:           string(subStatus),
+		CurrentPeriodEnd: in.CurrentPeriodEnd,
+	})
 }
 
 func roundPercent(part, total int64) float64 {

@@ -22,9 +22,11 @@ type Config struct {
 	SessionCookieName  string
 	SessionCacheTTL    time.Duration
 	OutboxPollInterval time.Duration
-	DemoModeEnabled    bool
-	DemoSessionSecret  string
-	DemoSessionTTL     time.Duration
+	DemoModeEnabled        bool
+	DemoSessionSecret      string
+	DemoSessionTTL         time.Duration
+	CNAMETargetDomain      string
+	BaseDomain             string
 }
 
 // Load reads configuration from environment variables with local dev defaults.
@@ -47,6 +49,8 @@ func Load() Config {
 		DemoModeEnabled:    strings.EqualFold(strings.TrimSpace(os.Getenv("DEMO_MODE_ENABLED")), "true"),
 		DemoSessionSecret:  os.Getenv("DEMO_SESSION_SECRET"),
 		DemoSessionTTL:     parseDurationOrDefault("DEMO_SESSION_TTL", 2*time.Hour),
+		CNAMETargetDomain:  envOrDefault("CNAME_TARGET_DOMAIN", "cname.ltmnukotatangerang.com"),
+		BaseDomain:         envOrDefault("BASE_DOMAIN", "ltmnukotatangerang.com"),
 	}
 }
 

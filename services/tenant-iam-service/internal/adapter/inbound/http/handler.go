@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -46,8 +47,9 @@ func (h *Handler) Router(authMiddleware func(http.Handler) http.Handler, readine
 		writeSuccess(w, r, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// Public mosque identity & verified directory endpoints (no auth required)
+	// Public mosque identity, verified directory & On-Demand TLS domain check endpoints (no auth required)
 	r.Get("/api/v1/public/directory", h.ListPublicDirectory)
+	r.Get("/api/v1/public/domains/check", h.CheckPublicDomain)
 	r.Get("/api/v1/public/{slug}/identity", h.GetPublicIdentity)
 
 	// Public Demo Access endpoints (strictly gated by DEMO_MODE_ENABLED=true; 404 when disabled)
@@ -64,22 +66,29 @@ func (h *Handler) Router(authMiddleware func(http.Handler) http.Handler, readine
 		// SUPER_ADMIN & ADMIN_LTMNU platform adoption analytics (non-financial)
 		r.Get("/adoption-stats", h.GetAdoptionStats)
 
-		// SUPER_ADMIN cross-tenant management & TakmirDigital sync
+		// SUPER_ADMIN cross-tenant management, billing & TakmirDigital sync
 		r.Get("/", h.ListTenants)
 		r.Post("/sync", h.SyncTenants)
+		r.Get("/subscription-upgrades", h.ListSubscriptionUpgrades)
+		r.Post("/subscription-upgrades/{requestId}/review", h.ReviewSubscriptionUpgrade)
 
 		// Tenant-scoped onboarding, config & finance RBAC
 		r.Post("/activate", h.ActivateTenant)
 		r.Get("/me", h.GetMe)
 		r.Patch("/me/config", h.UpdateConfig)
 		r.Post("/me/refresh-master", h.RefreshMasterProfile)
+		r.Put("/me/custom-domain", h.SetCustomDomain)
+		r.Post("/me/custom-domain/verify", h.VerifyCustomDomain)
+		r.Delete("/me/custom-domain", h.RemoveCustomDomain)
 		r.Post("/me/subscription-upgrade", h.RequestSubscriptionUpgrade)
+		r.Get("/me/subscription-upgrades", h.ListMySubscriptionUpgrades)
 		r.Get("/members", h.ListMembers)
 		r.Post("/members", h.UpsertMember)
 
-		// SUPER_ADMIN tenant detail & status management
+		// SUPER_ADMIN tenant detail, status & direct subscription management
 		r.Get("/{id}", h.GetTenantByID)
 		r.Patch("/{id}/status", h.UpdateTenantStatus)
+		r.Patch("/{id}/subscription", h.UpdateTenantSubscription)
 	})
 
 	return r
@@ -378,6 +387,161 @@ func (h *Handler) RequestSubscriptionUpgrade(w http.ResponseWriter, r *http.Requ
 	writeSuccess(w, r, http.StatusCreated, res)
 }
 
+func (h *Handler) ListMySubscriptionUpgrades(w http.ResponseWriter, r *http.Request) {
+	items, err := h.uc.ListMySubscriptionUpgrades(r.Context())
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	if items == nil {
+		items = []entity.SubscriptionUpgradeRequest{}
+	}
+	writeSuccess(w, r, http.StatusOK, items)
+}
+
+func (h *Handler) ListSubscriptionUpgrades(w http.ResponseWriter, r *http.Request) {
+	page, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("page")))
+	limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	res, err := h.uc.ListSubscriptionUpgrades(r.Context(), status, page, limit)
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, res)
+}
+
+type reviewSubscriptionUpgradeRequest struct {
+	Action string `json:"action"`
+	Notes  string `json:"notes"`
+}
+
+func (h *Handler) ReviewSubscriptionUpgrade(w http.ResponseWriter, r *http.Request) {
+	requestID, err := uuid.Parse(chi.URLParam(r, "requestId"))
+	if err != nil || requestID == uuid.Nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_REQUEST_ID", "Format requestId harus berupa UUID valid.")
+		return
+	}
+	var req reviewSubscriptionUpgradeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_JSON", "Format JSON tidak valid.")
+		return
+	}
+	res, err := h.uc.ReviewSubscriptionUpgrade(r.Context(), usecase.ReviewSubscriptionUpgradeInput{
+		RequestID: requestID,
+		Action:    req.Action,
+		Notes:     req.Notes,
+	})
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, res)
+}
+
+type updateTenantSubscriptionRequest struct {
+	PlanCode         string  `json:"plan_code"`
+	Status           string  `json:"status"`
+	CurrentPeriodEnd *string `json:"current_period_end"`
+}
+
+func (h *Handler) UpdateTenantSubscription(w http.ResponseWriter, r *http.Request) {
+	tenantID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil || tenantID == uuid.Nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_TENANT_ID", "Format tenant id harus berupa UUID valid.")
+		return
+	}
+	var req updateTenantSubscriptionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_JSON", "Format JSON tidak valid.")
+		return
+	}
+	var periodEnd *time.Time
+	if req.CurrentPeriodEnd != nil && strings.TrimSpace(*req.CurrentPeriodEnd) != "" {
+		raw := strings.TrimSpace(*req.CurrentPeriodEnd)
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			t, err = time.Parse("2006-01-02", raw)
+			if err != nil {
+				writeError(w, r, http.StatusBadRequest, "INVALID_DATE", "Format current_period_end harus RFC3339 atau YYYY-MM-DD.")
+				return
+			}
+		}
+		u := t.UTC()
+		periodEnd = &u
+	}
+	sub, err := h.uc.UpdateTenantSubscription(r.Context(), usecase.UpdateTenantSubscriptionInput{
+		TenantID:         tenantID,
+		PlanCode:         entity.PlanCode(req.PlanCode),
+		Status:           entity.SubscriptionStatus(req.Status),
+		CurrentPeriodEnd: periodEnd,
+	})
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, sub)
+}
+
+type setCustomDomainRequest struct {
+	CustomDomain string `json:"custom_domain"`
+	Domain       string `json:"domain"`
+	VerifyToken  string `json:"verify_token"`
+}
+
+func (h *Handler) SetCustomDomain(w http.ResponseWriter, r *http.Request) {
+	var req setCustomDomainRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_JSON", "Format JSON tidak valid.")
+		return
+	}
+	rawDomain := strings.TrimSpace(req.CustomDomain)
+	if rawDomain == "" {
+		rawDomain = strings.TrimSpace(req.Domain)
+	}
+	profile, err := h.uc.SetCustomDomain(r.Context(), rawDomain, req.VerifyToken)
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, profile)
+}
+
+func (h *Handler) VerifyCustomDomain(w http.ResponseWriter, r *http.Request) {
+	profile, err := h.uc.VerifyCustomDomain(r.Context())
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, profile)
+}
+
+func (h *Handler) RemoveCustomDomain(w http.ResponseWriter, r *http.Request) {
+	profile, err := h.uc.RemoveCustomDomain(r.Context())
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, profile)
+}
+
+func (h *Handler) CheckPublicDomain(w http.ResponseWriter, r *http.Request) {
+	rawDomain := strings.TrimSpace(r.URL.Query().Get("domain"))
+	if rawDomain == "" {
+		writeError(w, r, http.StatusBadRequest, "INVALID_CUSTOM_DOMAIN", "Parameter query domain wajib diisi.")
+		return
+	}
+	identity, err := h.uc.GetPublicIdentityByDomain(r.Context(), rawDomain)
+	if err != nil {
+		h.handleDomainError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, map[string]any{
+		"verified": true,
+		"tenant":   identity,
+	})
+}
+
 func (h *Handler) handleDomainError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, domain.ErrTenantNotFound):
@@ -404,6 +568,24 @@ func (h *Handler) handleDomainError(w http.ResponseWriter, r *http.Request, err 
 		writeError(w, r, http.StatusBadRequest, "INVALID_DEMO_PERSONA", "Persona demo harus salah satu dari SUPER_ADMIN, ADMIN_LTMNU, OWNER, TREASURER, AUDITOR, atau STAFF.")
 	case errors.Is(err, domain.ErrInvalidTargetPlan):
 		writeError(w, r, http.StatusUnprocessableEntity, "INVALID_TARGET_PLAN", "Paket tujuan upgrade harus PRO atau ENTERPRISE.")
+	case errors.Is(err, domain.ErrPlanUpgradeRequired):
+		writeError(w, r, http.StatusForbidden, "PLAN_UPGRADE_REQUIRED", err.Error())
+	case errors.Is(err, domain.ErrMemberQuotaExceeded):
+		writeError(w, r, http.StatusForbidden, "MEMBER_QUOTA_EXCEEDED", err.Error())
+	case errors.Is(err, domain.ErrInvalidPlanCode), errors.Is(err, domain.ErrInvalidSubscriptionStatus), errors.Is(err, domain.ErrInvalidReviewAction):
+		writeError(w, r, http.StatusUnprocessableEntity, "INVALID_BILLING_INPUT", err.Error())
+	case errors.Is(err, domain.ErrUpgradeRequestNotFound):
+		writeError(w, r, http.StatusNotFound, "UPGRADE_REQUEST_NOT_FOUND", "Pengajuan upgrade paket tidak ditemukan.")
+	case errors.Is(err, domain.ErrUpgradeAlreadyReviewed):
+		writeError(w, r, http.StatusConflict, "UPGRADE_ALREADY_REVIEWED", "Pengajuan upgrade paket ini sudah diproses sebelumnya.")
+	case errors.Is(err, domain.ErrInvalidCustomDomain):
+		writeError(w, r, http.StatusBadRequest, "INVALID_CUSTOM_DOMAIN", err.Error())
+	case errors.Is(err, domain.ErrCustomDomainNotConfigured):
+		writeError(w, r, http.StatusUnprocessableEntity, "CUSTOM_DOMAIN_NOT_CONFIGURED", "Custom domain belum dikonfigurasi untuk masjid ini.")
+	case errors.Is(err, domain.ErrDNSVerificationFailed):
+		writeError(w, r, http.StatusUnprocessableEntity, "DNS_VERIFICATION_FAILED", err.Error())
+	case errors.Is(err, domain.ErrDomainNotVerified):
+		writeError(w, r, http.StatusNotFound, "DOMAIN_NOT_VERIFIED", "Domain tidak terdaftar atau belum terverifikasi.")
 	default:
 		logger.FromContext(r.Context(), h.log).Error("internal error", slog.String("error", err.Error()))
 		writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Terjadi kesalahan internal pada server.")

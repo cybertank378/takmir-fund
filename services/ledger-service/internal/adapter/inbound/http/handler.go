@@ -713,6 +713,9 @@ func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error)
 		writeError(w, r, http.StatusConflict, "LEDGER_INVALID_STATUS", err.Error())
 	case errors.Is(err, domain.ErrFundNotFound), errors.Is(err, domain.ErrAccountNotFound), errors.Is(err, domain.ErrJournalNotFound), errors.Is(err, domain.ErrReconciliationNotFound):
 		writeError(w, r, http.StatusNotFound, "LEDGER_NOT_FOUND", err.Error())
+	case errors.Is(err, domain.ErrPlanUpgradeRequired):
+		msg := strings.TrimPrefix(err.Error(), domain.ErrPlanUpgradeRequired.Error()+": ")
+		writeError(w, r, http.StatusForbidden, "PLAN_UPGRADE_REQUIRED", msg)
 	case errors.Is(err, domain.ErrForbiddenRole):
 		writeError(w, r, http.StatusForbidden, "FORBIDDEN_ROLE", "Anda tidak memiliki izin peran keuangan untuk aksi ini.")
 	case errors.Is(err, domain.ErrMissingTenantID), errors.Is(err, domain.ErrMissingUserID):

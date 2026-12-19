@@ -291,10 +291,14 @@ func (uc *DonationUseCase) GetDonationReceipt(ctx context.Context, donationID uu
 	}, nil
 }
 
-// ListPledges returns recurring donation pledges for the current tenant.
+// ListPledges returns recurring donation pledges for the current tenant (PRO/ENTERPRISE).
 func (uc *DonationUseCase) ListPledges(ctx context.Context, status string) ([]entity.DonationPledge, error) {
-	if _, ok := tenantctx.TenantID(ctx); !ok {
+	tenantID, ok := tenantctx.TenantID(ctx)
+	if !ok {
 		return nil, domain.ErrMissingTenantID
+	}
+	if err := uc.requireProOrEnterprise(ctx, tenantID, "Fitur Ikrar Donasi Rutin memerlukan paket PRO atau ENTERPRISE."); err != nil {
+		return nil, err
 	}
 	st := strings.ToUpper(strings.TrimSpace(status))
 	if st != "" && st != string(entity.PledgeActive) && st != string(entity.PledgePaused) &&
@@ -304,10 +308,13 @@ func (uc *DonationUseCase) ListPledges(ctx context.Context, status string) ([]en
 	return uc.repo.ListPledges(ctx, st)
 }
 
-// CreatePledge creates a recurring donation pledge (weekly/monthly/yearly, int64 Rupiah).
+// CreatePledge creates a recurring donation pledge (weekly/monthly/yearly, int64 Rupiah, PRO/ENTERPRISE).
 func (uc *DonationUseCase) CreatePledge(ctx context.Context, in CreatePledgeInput) (*entity.DonationPledge, error) {
 	tenantID, err := uc.requireWriterRole(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := uc.requireProOrEnterprise(ctx, tenantID, "Fitur Ikrar Donasi Rutin memerlukan paket PRO atau ENTERPRISE."); err != nil {
 		return nil, err
 	}
 	if in.FundID == uuid.Nil {
@@ -406,4 +413,23 @@ func (uc *DonationUseCase) requireWriterRole(ctx context.Context) (uuid.UUID, er
 		return uuid.Nil, domain.ErrForbiddenRole
 	}
 	return tenantID, nil
+}
+
+func (uc *DonationUseCase) requireProOrEnterprise(ctx context.Context, tenantID uuid.UUID, msg string) error {
+	if uc.tenantClient == nil {
+		return nil
+	}
+	plan, err := uc.tenantClient.GetTenantPlan(ctx, tenantID)
+	if err != nil {
+		return fmt.Errorf("get tenant plan: %w", err)
+	}
+	code := strings.ToUpper(strings.TrimSpace(plan.PlanCode))
+	status := strings.ToUpper(strings.TrimSpace(plan.SubscriptionStatus))
+	if status == "" {
+		status = "ACTIVE"
+	}
+	if (code != "PRO" && code != "ENTERPRISE") || (status != "ACTIVE" && status != "TRIAL") {
+		return fmt.Errorf("%w: %s", domain.ErrPlanUpgradeRequired, msg)
+	}
+	return nil
 }

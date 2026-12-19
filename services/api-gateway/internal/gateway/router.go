@@ -156,6 +156,7 @@ func NewRouter(opts Options) (http.Handler, error) {
 	r.Group(func(r chi.Router) {
 		r.Use(opts.RateLimiter.Middleware("public", 60, time.Minute))
 		r.Handle("/api/v1/public/directory", tenantProxy)
+		r.Handle("/api/v1/public/domains/check", tenantProxy)
 		r.Handle("/api/v1/public/prayer-times", reportingProxy)
 		r.Handle("/api/v1/public/{slug}/identity", tenantProxy)
 		r.Handle("/api/v1/public/{slug}/tv-summary", reportingProxy)

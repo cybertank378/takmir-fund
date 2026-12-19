@@ -8,6 +8,7 @@ option go_package = "github.com/masjidfin/backend/api/proto/tenant/v1;tenantv1";
 service TenantService {
   rpc GetTenantConfig(GetTenantConfigRequest) returns (TenantConfigResponse);
   rpc GetTenantBySlug(GetTenantBySlugRequest) returns (TenantConfigResponse);
+  rpc GetTenantByDomain(GetTenantByDomainRequest) returns (TenantConfigResponse);
   rpc VerifyMembership(VerifyMembershipRequest) returns (VerifyMembershipResponse);
 }
 
@@ -19,6 +20,10 @@ message GetTenantBySlugRequest {
   string slug = 1;
 }
 
+message GetTenantByDomainRequest {
+  string domain = 1;
+}
+
 message TenantConfigResponse {
   string tenant_id = 1;
   string slug = 2;
@@ -27,6 +32,8 @@ message TenantConfigResponse {
   bool public_transparency_enabled = 5;
   string status = 6; // ACTIVE, SUSPENDED
   string payment_gateway_config_json = 7;
+  string plan_code = 8; // FREE, PRO, ENTERPRISE
+  string subscription_status = 9; // ACTIVE, TRIAL, PAST_DUE, CANCELED
 }
 
 message VerifyMembershipRequest {

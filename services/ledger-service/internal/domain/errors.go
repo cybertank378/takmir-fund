@@ -34,4 +34,5 @@ var (
 	ErrReconciliationNotFound = errors.New("bank reconciliation item not found")
 	ErrInvalidReconciliation  = errors.New("invalid bank reconciliation payload")
 	ErrAlreadyMatched         = errors.New("bank reconciliation item or journal is already matched")
+	ErrPlanUpgradeRequired    = errors.New("fitur ini memerlukan paket PRO atau ENTERPRISE")
 )

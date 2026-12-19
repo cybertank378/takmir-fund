@@ -310,7 +310,10 @@ components:
         public_profile_url: { type: string, format: uri, example: "https://takmirdigital.ltmnukotatangerang.com/profil/LTMNU-MA-T2%20367101100100001" }
         slug: { type: string }
         custom_domain: { type: string, nullable: true }
-        custom_domain_status: { type: string, enum: [CONFIGURED, NOT_CONFIGURED] }
+        custom_domain_status: { type: string, enum: [UNCONFIGURED, PENDING_DNS, VERIFIED, FAILED], example: "VERIFIED" }
+        custom_domain_verify_token: { type: string, nullable: true, example: "takmiramanah-verify=a1b2c3d4e5f60718293a" }
+        custom_domain_verified_at: { type: string, format: date-time, nullable: true }
+        cname_target_domain: { type: string, example: "cname.ltmnukotatangerang.com" }
         timezone: { type: string, example: "Asia/Jakarta" }
         approval_threshold: { type: integer, format: int64, example: 1000000 }
         public_transparency_enabled: { type: boolean }
@@ -599,6 +602,36 @@ components:
         notes:
           type: string
           example: Ingin upgrade paket PRO untuk custom domain & multi-rekening
+
+    ReviewSubscriptionUpgradeRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [APPROVE, REJECT]
+          example: APPROVE
+        notes:
+          type: string
+          example: Pembayaran invoice tahunan terkonfirmasi
+
+    UpdateTenantSubscriptionRequest:
+      type: object
+      required: [plan_code]
+      properties:
+        plan_code:
+          type: string
+          enum: [FREE, PRO, ENTERPRISE]
+          example: PRO
+        status:
+          type: string
+          enum: [ACTIVE, TRIAL, PAST_DUE, CANCELED]
+          default: ACTIVE
+        current_period_end:
+          type: string
+          format: date-time
+          nullable: true
+          example: "2027-12-31T23:59:59Z"
 
     CreateCampaignRequest:
       type: object
@@ -981,6 +1014,96 @@ paths:
               schema:
                 $ref: "#/components/schemas/EnvelopeError"
 
+  /api/v1/tenants/subscription-upgrades:
+    get:
+      tags: [Tenant Management (SUPER_ADMIN)]
+      summary: Daftar seluruh pengajuan upgrade paket langganan lintas-tenant (SUPER_ADMIN only)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [PENDING, APPROVED, REJECTED] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        "200":
+          description: Daftar pengajuan upgrade terpaginasi lengkap dengan `mosque_name`, `slug`, `current_plan`, `target_plan`, `contact_name`, `contact_phone`, `notes`, `status`, `created_at`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role SUPER_ADMIN
+
+  /api/v1/tenants/subscription-upgrades/{requestId}/review:
+    post:
+      tags: [Tenant Management (SUPER_ADMIN)]
+      summary: "Setujui (`APPROVE`) atau tolak (`REJECT`) pengajuan upgrade paket tenant secara atomik + outbox audit `masjidfin.tenant.subscription_updated` (SUPER_ADMIN only)"
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewSubscriptionUpgradeRequest"
+      responses:
+        "200":
+          description: Hasil review pengajuan upgrade
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role SUPER_ADMIN
+        "404":
+          description: Pengajuan upgrade tidak ditemukan
+        "409":
+          description: Pengajuan upgrade sudah diproses sebelumnya
+        "422":
+          description: Action tidak valid (harus APPROVE atau REJECT)
+
+  /api/v1/tenants/{id}/subscription:
+    patch:
+      tags: [Tenant Management (SUPER_ADMIN)]
+      summary: Ubah paket (`FREE`/`PRO`/`ENTERPRISE`) dan status langganan (`ACTIVE`/`TRIAL`/`PAST_DUE`/`CANCELED`) tenant secara langsung (SUPER_ADMIN only)
+      security:
+        - TakmirSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTenantSubscriptionRequest"
+      responses:
+        "200":
+          description: Langganan tenant diperbarui + outbox audit event
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role SUPER_ADMIN
+        "404":
+          description: Tenant tidak ditemukan
+        "422":
+          description: Kode paket atau status langganan tidak valid
+
   /api/v1/tenants/sync:
     post:
       tags: [Tenant Management (SUPER_ADMIN)]
@@ -1098,7 +1221,72 @@ paths:
         "200":
           description: Konfigurasi diperbarui (`EnrichedTenantProfile`)
         "403":
-          description: Khusus role OWNER (`FORBIDDEN_ROLE`)
+          description: "Khusus role OWNER (`FORBIDDEN_ROLE`) atau `custom_domain` memerlukan paket PRO/ENTERPRISE (`PLAN_UPGRADE_REQUIRED`)"
+
+  /api/v1/tenants/me/custom-domain:
+    put:
+      tags: [Tenant Config & Finance RBAC]
+      summary: "Daftarkan atau ubah Custom Domain masjid (status `PENDING_DNS` + token TXT `takmiramanah-verify=...`) — OWNER only, paket PRO/ENTERPRISE"
+      security:
+        - TakmirSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [custom_domain]
+              properties:
+                custom_domain: { type: string, example: "keuangan.masjidalikhlas.or.id" }
+                verify_token: { type: string, description: "Opsional; digenerate otomatis jika kosong" }
+      responses:
+        "200":
+          description: Custom domain tersimpan dengan status `PENDING_DNS` (`EnrichedTenantProfile`)
+        "400":
+          description: "Format FQDN tidak valid, IP address, localhost, atau subdomain internal `*.ltmnukotatangerang.com` (`INVALID_CUSTOM_DOMAIN`)"
+        "403":
+          description: "Khusus role OWNER (`FORBIDDEN_ROLE`) atau paket FREE (`PLAN_UPGRADE_REQUIRED`)"
+    delete:
+      tags: [Tenant Config & Finance RBAC]
+      summary: Hapus Custom Domain masjid & reset status menjadi `UNCONFIGURED` + invalidasi cache gateway — OWNER only
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Custom domain dihapus (`EnrichedTenantProfile`)
+        "403":
+          description: Khusus role OWNER
+
+  /api/v1/tenants/me/custom-domain/verify:
+    post:
+      tags: [Tenant Config & Finance RBAC]
+      summary: "Verifikasi DNS CNAME (`cname.ltmnukotatangerang.com`) + TXT (`_takmiramanah-verify.<domain>`) untuk mengaktifkan Custom Domain (`VERIFIED`) — OWNER only"
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Custom domain terverifikasi (`VERIFIED`, `EnrichedTenantProfile`)
+        "403":
+          description: Khusus role OWNER atau paket FREE (`PLAN_UPGRADE_REQUIRED`)
+        "422":
+          description: "Verifikasi DNS CNAME/TXT gagal (`DNS_VERIFICATION_FAILED`) beserta detail diagnostik"
+
+  /api/v1/public/domains/check:
+    get:
+      tags: [Public Transparency & Donations]
+      summary: "On-Demand TLS Ask URL (Caddy/Traefik) & BFF domain lookup — mengembalikan 200 hanya untuk custom domain `VERIFIED` & tenant `ACTIVE` (publik, tanpa login)"
+      parameters:
+        - name: domain
+          in: query
+          required: true
+          schema: { type: string, example: "keuangan.masjidalikhlas.or.id" }
+      responses:
+        "200":
+          description: Domain terverifikasi & aktif (`{ "verified": true, "tenant": PublicTenantIdentity }`)
+        "400":
+          description: Parameter `domain` kosong
+        "404":
+          description: "Domain tidak terdaftar, belum terverifikasi, atau tenant sedang SUSPENDED (`DOMAIN_NOT_VERIFIED`)"
 
   /api/v1/tenants/me/refresh-master:
     post:
@@ -1111,6 +1299,22 @@ paths:
           description: Profil master terbaru (`EnrichedTenantProfile`)
         "403":
           description: Khusus role OWNER atau SUPER_ADMIN
+
+  /api/v1/tenants/me/subscription-upgrades:
+    get:
+      tags: [Tenant Config & Finance RBAC]
+      summary: Daftar riwayat pengajuan upgrade paket milik tenant aktif (`PENDING`/`APPROVED`/`REJECTED`) — OWNER only
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Daftar pengajuan upgrade tenant aktif
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSuccess"
+        "403":
+          description: Khusus role OWNER
 
   /api/v1/tenants/me/subscription-upgrade:
     post:
@@ -1147,7 +1351,14 @@ paths:
           description: Daftar anggota
     post:
       tags: [Tenant Config & Finance RBAC]
-      summary: Tetapkan/ubah peran finansial user — OWNER only
+      summary: "Tetapkan/ubah peran finansial user — OWNER only (kuota pengurus aktif: FREE maks 3, PRO maks 15, ENTERPRISE unlimited)"
+      security:
+        - TakmirSessionCookie: []
+      responses:
+        "200":
+          description: Peran finansial pengurus tersimpan
+        "403":
+          description: "Khusus role OWNER (`FORBIDDEN_ROLE`) atau kuota pengurus aktif paket terlampaui (`MEMBER_QUOTA_EXCEEDED`)"
       security:
         - TakmirSessionCookie: []
       responses:
@@ -1443,9 +1654,11 @@ paths:
       responses:
         "200":
           description: Daftar mutasi bank
+        "403":
+          description: "Memerlukan paket PRO atau ENTERPRISE (`PLAN_UPGRADE_REQUIRED`)"
     post:
       tags: [Ledger ISAK 35]
-      summary: Simpan batch baris CSV mutasi bank secara idempotent — OWNER/TREASURER
+      summary: Simpan batch baris CSV mutasi bank secara idempotent — OWNER/TREASURER (PRO/ENTERPRISE)
       security:
         - TakmirSessionCookie: []
       parameters:
@@ -1459,11 +1672,13 @@ paths:
       responses:
         "201":
           description: Batch mutasi bank tersimpan
+        "403":
+          description: "Memerlukan paket PRO atau ENTERPRISE (`PLAN_UPGRADE_REQUIRED`)"
 
   /api/v1/ledger/reconciliation/{id}/match:
     post:
       tags: [Ledger ISAK 35]
-      summary: Cocokkan manual satu mutasi bank dengan jurnal `POSTED` — OWNER/TREASURER
+      summary: Cocokkan manual satu mutasi bank dengan jurnal `POSTED` — OWNER/TREASURER (PRO/ENTERPRISE)
       security:
         - TakmirSessionCookie: []
       parameters:
@@ -1480,16 +1695,20 @@ paths:
       responses:
         "200":
           description: Mutasi bank berhasil dicocokkan
+        "403":
+          description: "Memerlukan paket PRO atau ENTERPRISE (`PLAN_UPGRADE_REQUIRED`)"
 
   /api/v1/ledger/reconciliation/auto-match:
     post:
       tags: [Ledger ISAK 35]
-      summary: Cocokkan otomatis mutasi bank `UNMATCHED` dengan jurnal `POSTED` (nominal sama & rentang ±3 hari) — OWNER/TREASURER
+      summary: Cocokkan otomatis mutasi bank `UNMATCHED` dengan jurnal `POSTED` (nominal sama & rentang ±3 hari) — OWNER/TREASURER (PRO/ENTERPRISE)
       security:
         - TakmirSessionCookie: []
       responses:
         "200":
           description: Hasil pencocokan otomatis (`matched_count`, `matched_items`)
+        "403":
+          description: "Memerlukan paket PRO atau ENTERPRISE (`PLAN_UPGRADE_REQUIRED`)"
 
   /api/v1/donations/campaigns:
     get:
@@ -1547,9 +1766,11 @@ paths:
       responses:
         "200":
           description: Daftar ikrar donasi rutin
+        "403":
+          description: "Memerlukan paket PRO atau ENTERPRISE (`PLAN_UPGRADE_REQUIRED`)"
     post:
       tags: [Donations]
-      summary: Catat ikrar donasi rutin mingguan/bulanan/tahunan (`int64` Rupiah) — OWNER/TREASURER
+      summary: Catat ikrar donasi rutin mingguan/bulanan/tahunan (`int64` Rupiah) — OWNER/TREASURER (PRO/ENTERPRISE)
       security:
         - TakmirSessionCookie: []
       requestBody:
@@ -1561,6 +1782,8 @@ paths:
       responses:
         "201":
           description: Ikrar donasi rutin tersimpan
+        "403":
+          description: "Memerlukan paket PRO atau ENTERPRISE (`PLAN_UPGRADE_REQUIRED`)"
 
   /api/v1/public/{slug}/campaigns:
     get:
