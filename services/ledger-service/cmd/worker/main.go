@@ -58,7 +58,7 @@ func main() {
 	repo := postgres.NewLedgerRepository(database.NewTxManagerFromPool(appPool))
 	uc := usecase.NewLedgerUseCase(repo, nil)
 
-	consumer := event.NewTenantCreatedConsumer(uc, log)
+	consumer := event.NewTenantCreatedConsumer(uc, log).WithDemoMode(cfg.DemoModeEnabled)
 	cc, err := consumer.Start(ctx, natsClient)
 	if err != nil {
 		log.Error("failed to start tenant.created consumer", slog.String("error", err.Error()))

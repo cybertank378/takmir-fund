@@ -57,11 +57,13 @@ func main() {
 	uc := usecase.NewLedgerUseCase(repo, tenantClient)
 
 	authMW, err := middleware.NewTakmirAuth(middleware.TakmirAuthConfig{
-		BaseURL:    cfg.TakmirAuthAPIURL,
-		CookieName: cfg.SessionCookieName,
-		Cache:      middleware.NewMemorySessionCache(),
-		CacheTTL:   cfg.SessionCacheTTL,
-		Logger:     log,
+		BaseURL:           cfg.TakmirAuthAPIURL,
+		CookieName:        cfg.SessionCookieName,
+		Cache:             middleware.NewMemorySessionCache(),
+		CacheTTL:          cfg.SessionCacheTTL,
+		Logger:            log,
+		DemoModeEnabled:   cfg.DemoModeEnabled,
+		DemoSessionSecret: cfg.DemoSessionSecret,
 	})
 	if err != nil {
 		log.Error("failed to initialize TakmirDigital auth middleware", slog.String("error", err.Error()))

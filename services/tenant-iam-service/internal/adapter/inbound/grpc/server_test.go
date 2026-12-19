@@ -60,6 +60,36 @@ func (r *stubRepo) GetMember(ctx context.Context, userID uuid.UUID) (*entity.Fin
 func (r *stubRepo) UpsertMember(_ context.Context, m entity.FinanceMember) (*entity.FinanceMember, error) {
 	return &m, nil
 }
+func (r *stubRepo) ListTenants(_ context.Context, _ entity.TenantListFilter) (*entity.TenantListResult, error) {
+	return &entity.TenantListResult{}, nil
+}
+func (r *stubRepo) GetTenantByID(_ context.Context, id uuid.UUID) (*entity.TenantConfig, error) {
+	cfg, ok := r.configs[id]
+	if !ok {
+		return nil, domain.ErrTenantNotFound
+	}
+	return &cfg, nil
+}
+func (r *stubRepo) UpdateTenantStatus(_ context.Context, id uuid.UUID, st entity.TenantStatus) (*entity.TenantConfig, error) {
+	cfg, ok := r.configs[id]
+	if !ok {
+		return nil, domain.ErrTenantNotFound
+	}
+	cfg.Status = st
+	r.configs[id] = cfg
+	return &cfg, nil
+}
+func (r *stubRepo) UpsertMosqueMetadata(_ context.Context, meta entity.MosqueMetadata) (*entity.TenantConfig, error) {
+	cfg := entity.TenantConfig{TenantID: meta.TenantID, Slug: meta.Slug, MosqueName: meta.MosqueName, Status: entity.TenantStatusPending}
+	r.configs[meta.TenantID] = cfg
+	return &cfg, nil
+}
+func (r *stubRepo) GetAdoptionStats(_ context.Context) ([]entity.RegionAdoptionStat, error) {
+	return []entity.RegionAdoptionStat{}, nil
+}
+func (r *stubRepo) CreateSubscriptionUpgradeRequest(_ context.Context, req entity.SubscriptionUpgradeRequest, _ []byte) (*entity.SubscriptionUpgradeRequest, error) {
+	return &req, nil
+}
 
 func TestTenantServiceGRPCBufconn(t *testing.T) {
 	tenantID := uuid.Must(uuid.NewV7())

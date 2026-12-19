@@ -61,9 +61,21 @@ type Fund struct {
 	TenantID        uuid.UUID       `json:"tenant_id"`
 	Code            string          `json:"code"`
 	Name            string          `json:"name"`
+	Description     string          `json:"description,omitempty"`
 	RestrictionType RestrictionType `json:"restriction_type"`
+	IsSystem        bool            `json:"is_system"`
 	IsActive        bool            `json:"is_active"`
 	CreatedAt       time.Time       `json:"created_at"`
+}
+
+// IsDefaultSystemFundCode reports whether a fund code belongs to the core ISAK 35 system funds.
+func IsDefaultSystemFundCode(code string) bool {
+	switch code {
+	case "OPR", "ZKT", "WKF", "PMB", "YTM":
+		return true
+	default:
+		return false
+	}
 }
 
 // Account represents a Chart of Accounts (COA) entry.
@@ -96,6 +108,9 @@ type JournalEntry struct {
 	ReversedEntryID *uuid.UUID    `json:"reversed_entry_id,omitempty"`
 	CreatedBy       uuid.UUID     `json:"created_by"`
 	ApprovedBy      *uuid.UUID    `json:"approved_by,omitempty"`
+	RejectedBy      *uuid.UUID    `json:"rejected_by,omitempty"`
+	RejectedAt      *time.Time    `json:"rejected_at,omitempty"`
+	RejectionReason *string       `json:"rejection_reason,omitempty"`
 	PostedAt        *time.Time    `json:"posted_at,omitempty"`
 	CreatedAt       time.Time     `json:"created_at"`
 	Lines           []JournalLine `json:"lines,omitempty"`
@@ -134,6 +149,46 @@ type FundSummary struct {
 	TotalInflow     int64           `json:"total_inflow"`
 	TotalOutflow    int64           `json:"total_outflow"`
 	Balance         int64           `json:"balance"`
+}
+
+type ReconciliationDirection string
+
+const (
+	ReconciliationInflow  ReconciliationDirection = "INFLOW"
+	ReconciliationOutflow ReconciliationDirection = "OUTFLOW"
+)
+
+type ReconciliationStatus string
+
+const (
+	ReconciliationUnmatched ReconciliationStatus = "UNMATCHED"
+	ReconciliationMatched   ReconciliationStatus = "MATCHED"
+)
+
+// BankReconciliationItem represents one imported bank mutation CSV row.
+type BankReconciliationItem struct {
+	ID               uuid.UUID               `json:"id"`
+	TenantID         uuid.UUID               `json:"tenant_id"`
+	BatchID          uuid.UUID               `json:"batch_id"`
+	IdempotencyKey   *string                 `json:"idempotency_key,omitempty"`
+	AccountID        *uuid.UUID              `json:"account_id,omitempty"`
+	TransactionDate  time.Time               `json:"transaction_date"`
+	Description      string                  `json:"description"`
+	Amount           int64                   `json:"amount"` // Rupiah integer (int64)
+	Direction        ReconciliationDirection `json:"direction"`
+	ReferenceNo      string                  `json:"reference_no,omitempty"`
+	Status           ReconciliationStatus    `json:"status"`
+	MatchedJournalID *uuid.UUID              `json:"matched_journal_id,omitempty"`
+	MatchedBy        *uuid.UUID              `json:"matched_by,omitempty"`
+	MatchedAt        *time.Time              `json:"matched_at,omitempty"`
+	CreatedBy        uuid.UUID               `json:"created_by"`
+	CreatedAt        time.Time               `json:"created_at"`
+}
+
+// AutoMatchResult summarizes automatic bank reconciliation matching.
+type AutoMatchResult struct {
+	MatchedCount int                      `json:"matched_count"`
+	MatchedItems []BankReconciliationItem `json:"matched_items"`
 }
 
 // DefaultFundSeed defines a standard ISAK 35 mosque fund.

@@ -12,6 +12,7 @@ import (
 
 	httpadapter "github.com/masjidfin/backend/services/reporting-service/internal/adapter/inbound/http"
 	grpcoutbound "github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/grpc"
+	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/kemenag"
 	"github.com/masjidfin/backend/services/reporting-service/internal/adapter/outbound/takmir"
 	"github.com/masjidfin/backend/services/reporting-service/internal/domain/entity"
 	"github.com/masjidfin/backend/services/reporting-service/internal/domain/islamic"
@@ -191,5 +192,61 @@ func TestPublicTVSummaryFridayAndRamadanModes(t *testing.T) {
 	router.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/api/v1/public/unknown/tv-summary", nil))
 	if rec404.Code != http.StatusNotFound {
 		t.Fatalf("unknown slug status = %d, want 404", rec404.Code)
+	}
+}
+
+type stubPrayerProvider struct {
+	pt islamic.PrayerTimes
+}
+
+func (s stubPrayerProvider) GetPrayerTimes(_ context.Context, _ kemenag.PrayerQuery) islamic.PrayerTimes {
+	return s.pt
+}
+
+func TestPublicPrayerTimesEndpoint(t *testing.T) {
+	store := &stubReportStore{}
+	provider := stubPrayerProvider{
+		pt: islamic.PrayerTimes{
+			Date:           "2026-12-19",
+			Timezone:       "Asia/Jakarta",
+			RegionName:     "Kota Tangerang",
+			ScheduleSource: islamic.ScheduleSourceBimasIslam,
+			Method:         "KEMENAG_RI",
+			Imsak:          "04:11",
+			Subuh:          "04:21",
+			Terbit:         "05:39",
+			Dhuha:          "06:07",
+			Dzuhur:         "11:54",
+			Ashar:          "15:19",
+			Maghrib:        "18:07",
+			Isya:           "19:22",
+		},
+	}
+
+	router := httpadapter.NewHandler(store, nil, nil, nil).
+		WithPrayerClient(provider).
+		Router(nil)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/public/prayer-times?date=2026-12-19&hijri_offset=0", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/public/prayer-times status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			GregorianDate string              `json:"gregorian_date"`
+			DayNameID     string              `json:"day_name_id"`
+			HijriDate     islamic.HijriDate   `json:"hijri_date"`
+			PrayerTimes   islamic.PrayerTimes `json:"prayer_times"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode prayer-times response: %v", err)
+	}
+	if !resp.Success || resp.Data.GregorianDate != "2026-12-19" || resp.Data.DayNameID != "Sabtu" ||
+		resp.Data.PrayerTimes.ScheduleSource != islamic.ScheduleSourceBimasIslam || resp.Data.PrayerTimes.Dhuha != "06:07" {
+		t.Fatalf("unexpected prayer-times payload: %+v", resp)
 	}
 }

@@ -1,6 +1,10 @@
 package config
 
-import "os"
+import (
+	"os"
+	"strings"
+	"time"
+)
 
 type Config struct {
 	HTTPAddr          string
@@ -14,6 +18,9 @@ type Config struct {
 	WAHAAPIKey        string
 	WAHASession       string
 	DefaultWAPhone    string
+	DemoModeEnabled   bool
+	DemoSessionSecret string
+	DemoSessionTTL    time.Duration
 }
 
 func Load() Config {
@@ -29,7 +36,19 @@ func Load() Config {
 		WAHAAPIKey:        os.Getenv("WA_SELF_HOSTED_API_KEY"),
 		WAHASession:       envOrDefault("WA_SELF_HOSTED_SESSION", "default"),
 		DefaultWAPhone:    os.Getenv("WA_DEFAULT_NOTIFY_PHONE"),
+		DemoModeEnabled:   strings.EqualFold(strings.TrimSpace(os.Getenv("DEMO_MODE_ENABLED")), "true"),
+		DemoSessionSecret: os.Getenv("DEMO_SESSION_SECRET"),
+		DemoSessionTTL:    parseDurationOrDefault("DEMO_SESSION_TTL", 2*time.Hour),
 	}
+}
+
+func parseDurationOrDefault(key string, fallback time.Duration) time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return fallback
 }
 
 func envOrDefault(key, fallback string) string {

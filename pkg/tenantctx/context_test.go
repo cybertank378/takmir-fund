@@ -12,6 +12,7 @@ import (
 
 func TestTenantID(t *testing.T) {
 	validID := uuid.Must(uuid.NewV7())
+	var nilCtx context.Context
 
 	tests := []struct {
 		name   string
@@ -45,7 +46,7 @@ func TestTenantID(t *testing.T) {
 		},
 		{
 			name:   "WithTenantID on nil parent context still works",
-			ctx:    tenantctx.WithTenantID(nil, validID), //nolint:staticcheck // testing nil safety
+			ctx:    tenantctx.WithTenantID(nilCtx, validID),
 			wantID: validID,
 			wantOK: true,
 		},
@@ -72,6 +73,7 @@ func TestTenantID(t *testing.T) {
 
 func TestUserID(t *testing.T) {
 	validID := uuid.Must(uuid.NewV7())
+	var nilCtx context.Context
 
 	tests := []struct {
 		name   string
@@ -105,7 +107,7 @@ func TestUserID(t *testing.T) {
 		},
 		{
 			name:   "WithUserID on nil parent context still works",
-			ctx:    tenantctx.WithUserID(nil, validID), //nolint:staticcheck // testing nil safety
+			ctx:    tenantctx.WithUserID(nilCtx, validID),
 			wantID: validID,
 			wantOK: true,
 		},
@@ -258,4 +260,36 @@ func TestContextKeyIsolationAndConcurrency(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestActorProfile(t *testing.T) {
+	userID := uuid.Must(uuid.NewV7())
+	mosqueID := uuid.Must(uuid.NewV7())
+	var nilCtx context.Context
+
+	if _, ok := tenantctx.ActorProfileFromContext(nilCtx); ok {
+		t.Fatal("nil context should return ok=false")
+	}
+	if _, ok := tenantctx.ActorProfileFromContext(context.Background()); ok {
+		t.Fatal("empty context should return ok=false")
+	}
+
+	profile := tenantctx.ActorProfile{
+		ID:       userID,
+		Name:     "Ahmad Bendahara",
+		Email:    "ahmad@masjid.id",
+		Username: "ahmad_dkm",
+		Phone:    "081234567890",
+		Role:     tenantctx.RolePengurusMasjid,
+		MosqueID: &mosqueID,
+	}
+
+	ctx := tenantctx.WithActorProfile(nilCtx, profile)
+	got, ok := tenantctx.ActorProfileFromContext(ctx)
+	if !ok {
+		t.Fatal("expected ActorProfileFromContext to return ok=true")
+	}
+	if got.ID != userID || got.Name != "Ahmad Bendahara" || got.Email != "ahmad@masjid.id" || got.Username != "ahmad_dkm" || got.MosqueID == nil || *got.MosqueID != mosqueID {
+		t.Fatalf("ActorProfile mismatch: got %+v, want %+v", got, profile)
+	}
 }

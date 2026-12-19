@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"time"
 )
 
@@ -13,10 +14,16 @@ type Config struct {
 	DBURL              string // Non-superuser app_user DSN (RLS enforced)
 	WorkerDBURL        string // System DSN for outbox_events cross-tenant relay
 	NATSURL            string
+	RedisAddr          string
+	RedisPassword      string
 	TakmirAuthAPIURL   string
+	TakmirUserDBURL    string // Read-only DSN to db_takmir (mosques, districts, sub_districts)
 	SessionCookieName  string
 	SessionCacheTTL    time.Duration
 	OutboxPollInterval time.Duration
+	DemoModeEnabled    bool
+	DemoSessionSecret  string
+	DemoSessionTTL     time.Duration
 }
 
 // Load reads configuration from environment variables with local dev defaults.
@@ -28,11 +35,26 @@ func Load() Config {
 		DBURL:              envOrDefault("TENANT_IAM_DB_URL", "postgresql://app_user:app_password@127.0.0.1:6432/tenant_iam_db?sslmode=disable"),
 		WorkerDBURL:        os.Getenv("TENANT_IAM_MIGRATE_URL"),
 		NATSURL:            envOrDefault("NATS_URL", "nats://127.0.0.1:4222"),
-		TakmirAuthAPIURL:   envOrDefault("TAKMIR_AUTH_API_URL", "http://localhost:3006"),
+		RedisAddr:          envOrDefault("REDIS_ADDR", "127.0.0.1:6380"),
+		RedisPassword:      os.Getenv("REDIS_PASSWORD"),
+		TakmirAuthAPIURL:   envOrDefault("TAKMIR_AUTH_API_URL", "http://takmir-digital-app:4000"),
+		TakmirUserDBURL:    strings.TrimSpace(os.Getenv("TAKMIR_USER_DB_URL")),
 		SessionCookieName:  envOrDefault("TAKMIR_SESSION_COOKIE_NAME", "takmir_session"),
 		SessionCacheTTL:    30 * time.Second,
 		OutboxPollInterval: 1 * time.Second,
+		DemoModeEnabled:    strings.EqualFold(strings.TrimSpace(os.Getenv("DEMO_MODE_ENABLED")), "true"),
+		DemoSessionSecret:  os.Getenv("DEMO_SESSION_SECRET"),
+		DemoSessionTTL:     parseDurationOrDefault("DEMO_SESSION_TTL", 2*time.Hour),
 	}
+}
+
+func parseDurationOrDefault(key string, fallback time.Duration) time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return fallback
 }
 
 func envOrDefault(key, fallback string) string {

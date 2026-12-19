@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,9 @@ type Config struct {
 	SessionCacheTTL    time.Duration
 	ThresholdCacheTTL  time.Duration
 	OutboxPollInterval time.Duration
+	DemoModeEnabled    bool
+	DemoSessionSecret  string
+	DemoSessionTTL     time.Duration
 }
 
 func Load() Config {
@@ -34,7 +38,19 @@ func Load() Config {
 		SessionCacheTTL:    30 * time.Second,
 		ThresholdCacheTTL:  5 * time.Minute,
 		OutboxPollInterval: 1 * time.Second,
+		DemoModeEnabled:    strings.EqualFold(strings.TrimSpace(os.Getenv("DEMO_MODE_ENABLED")), "true"),
+		DemoSessionSecret:  os.Getenv("DEMO_SESSION_SECRET"),
+		DemoSessionTTL:     parseDurationOrDefault("DEMO_SESSION_TTL", 2*time.Hour),
 	}
+}
+
+func parseDurationOrDefault(key string, fallback time.Duration) time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return fallback
 }
 
 func envOrDefault(key, fallback string) string {

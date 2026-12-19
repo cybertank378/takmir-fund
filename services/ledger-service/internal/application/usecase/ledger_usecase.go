@@ -19,7 +19,57 @@ import (
 const (
 	// EventJournalPosted is published via Outbox whenever a journal transitions to POSTED.
 	EventJournalPosted = "masjidfin.ledger.journal_posted"
+	// EventJournalRejected is published via Outbox whenever an OWNER rejects a PENDING_APPROVAL journal.
+	EventJournalRejected = "masjidfin.ledger.journal_rejected"
 )
+
+type CreateFundInput struct {
+	Code            string
+	Name            string
+	Description     string
+	RestrictionType entity.RestrictionType
+}
+
+type UpdateFundInput struct {
+	FundID      uuid.UUID
+	Name        *string
+	Description *string
+	IsActive    *bool
+}
+
+type CreateAccountInput struct {
+	Code          string
+	Name          string
+	AccountType   entity.AccountType
+	NormalBalance entity.NormalBalance
+	FundID        *uuid.UUID
+	ParentID      *uuid.UUID
+}
+
+type UpdateAccountInput struct {
+	AccountID uuid.UUID
+	Name      *string
+	IsActive  *bool
+}
+
+type RejectJournalInput struct {
+	JournalID uuid.UUID
+	Reason    string
+}
+
+type ReconciliationRowInput struct {
+	TransactionDate time.Time
+	Description     string
+	Amount          int64
+	Direction       entity.ReconciliationDirection
+	ReferenceNo     string
+}
+
+type ImportReconciliationsInput struct {
+	IdempotencyKey string
+	AccountID      *uuid.UUID
+	Rows           []ReconciliationRowInput
+}
 
 type RecordIncomeInput struct {
 	IdempotencyKey   string
@@ -32,6 +82,7 @@ type RecordIncomeInput struct {
 	ReceiptURL       *string
 	SourceType       entity.SourceType
 	SourceID         *uuid.UUID
+	SaveAsDraft      bool
 }
 
 type RecordExpenseInput struct {
@@ -43,6 +94,7 @@ type RecordExpenseInput struct {
 	Amount           int64
 	Description      string
 	ReceiptURL       *string
+	SaveAsDraft      bool
 }
 
 type RecordTransferInput struct {
@@ -53,6 +105,7 @@ type RecordTransferInput struct {
 	ToAccountID     uuid.UUID
 	Amount          int64
 	Description     string
+	SaveAsDraft     bool
 }
 
 type ReverseJournalInput struct {
@@ -91,11 +144,141 @@ func (uc *LedgerUseCase) ListFunds(ctx context.Context) ([]entity.Fund, error) {
 	return uc.repo.ListFunds(ctx)
 }
 
+// CreateFund creates a custom ISAK 35 fund bucket (OWNER or TREASURER).
+func (uc *LedgerUseCase) CreateFund(ctx context.Context, in CreateFundInput) (*entity.Fund, error) {
+	tenantID, _, err := uc.requireWriterRole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	code := strings.ToUpper(strings.TrimSpace(in.Code))
+	name := strings.TrimSpace(in.Name)
+	desc := strings.TrimSpace(in.Description)
+	rt := entity.RestrictionType(strings.ToUpper(strings.TrimSpace(string(in.RestrictionType))))
+	if len(code) < 2 || len(code) > 20 || name == "" || (rt != entity.RestrictionUnrestricted && rt != entity.RestrictionRestricted) {
+		return nil, domain.ErrInvalidFundInput
+	}
+
+	return uc.repo.CreateFund(ctx, entity.Fund{
+		ID:              uuid.Must(uuid.NewV7()),
+		TenantID:        tenantID,
+		Code:            code,
+		Name:            name,
+		Description:     desc,
+		RestrictionType: rt,
+		IsSystem:        false,
+		IsActive:        true,
+	})
+}
+
+// UpdateFund updates fund name/description or soft-deactivates a custom fund (OWNER only).
+// Default system funds (e.g. OPR, ZKT, WKF, PMB, YTM) cannot be deactivated or deleted.
+func (uc *LedgerUseCase) UpdateFund(ctx context.Context, in UpdateFundInput) (*entity.Fund, error) {
+	if _, _, err := uc.requireOwnerRole(ctx); err != nil {
+		return nil, err
+	}
+	current, err := uc.repo.GetFund(ctx, in.FundID)
+	if err != nil {
+		return nil, err
+	}
+	if in.Name != nil {
+		trimmed := strings.TrimSpace(*in.Name)
+		if trimmed == "" {
+			return nil, domain.ErrInvalidFundInput
+		}
+		current.Name = trimmed
+	}
+	if in.Description != nil {
+		current.Description = strings.TrimSpace(*in.Description)
+	}
+	if in.IsActive != nil {
+		if !*in.IsActive && (current.IsSystem || entity.IsDefaultSystemFundCode(current.Code)) {
+			return nil, domain.ErrCannotDeactivateSystemFund
+		}
+		current.IsActive = *in.IsActive
+	}
+	return uc.repo.UpdateFund(ctx, *current)
+}
+
 func (uc *LedgerUseCase) ListAccounts(ctx context.Context) ([]entity.Account, error) {
 	if _, ok := tenantctx.TenantID(ctx); !ok {
 		return nil, domain.ErrMissingTenantID
 	}
 	return uc.repo.ListAccounts(ctx)
+}
+
+// CreateAccount adds a custom Chart of Accounts entry (OWNER or TREASURER).
+func (uc *LedgerUseCase) CreateAccount(ctx context.Context, in CreateAccountInput) (*entity.Account, error) {
+	tenantID, _, err := uc.requireWriterRole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	code := strings.ToUpper(strings.TrimSpace(in.Code))
+	name := strings.TrimSpace(in.Name)
+	at := entity.AccountType(strings.ToUpper(strings.TrimSpace(string(in.AccountType))))
+	nb := entity.NormalBalance(strings.ToUpper(strings.TrimSpace(string(in.NormalBalance))))
+	if len(code) < 2 || len(code) > 20 || name == "" {
+		return nil, domain.ErrInvalidAccountInput
+	}
+	var defaultNB entity.NormalBalance
+	switch at {
+	case entity.AccountAsset, entity.AccountExpense:
+		defaultNB = entity.NormalDebit
+	case entity.AccountLiability, entity.AccountNetAsset, entity.AccountRevenue:
+		defaultNB = entity.NormalCredit
+	default:
+		return nil, domain.ErrInvalidAccountInput
+	}
+	if nb == "" {
+		nb = defaultNB
+	} else if nb != entity.NormalDebit && nb != entity.NormalCredit {
+		return nil, domain.ErrInvalidAccountInput
+	}
+
+	if in.FundID != nil && *in.FundID != uuid.Nil {
+		if _, err := uc.repo.GetFund(ctx, *in.FundID); err != nil {
+			return nil, err
+		}
+	}
+	if in.ParentID != nil && *in.ParentID != uuid.Nil {
+		if _, err := uc.repo.GetAccount(ctx, *in.ParentID); err != nil {
+			return nil, err
+		}
+	}
+
+	return uc.repo.CreateAccount(ctx, entity.Account{
+		ID:            uuid.Must(uuid.NewV7()),
+		TenantID:      tenantID,
+		FundID:        in.FundID,
+		ParentID:      in.ParentID,
+		Code:          code,
+		Name:          name,
+		AccountType:   at,
+		NormalBalance: nb,
+		IsSystem:      false,
+		IsActive:      true,
+	})
+}
+
+// UpdateAccount updates account name or soft-deactivates (is_active: false) without hard delete (OWNER only).
+func (uc *LedgerUseCase) UpdateAccount(ctx context.Context, in UpdateAccountInput) (*entity.Account, error) {
+	if _, _, err := uc.requireOwnerRole(ctx); err != nil {
+		return nil, err
+	}
+	current, err := uc.repo.GetAccount(ctx, in.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	if in.Name != nil {
+		trimmed := strings.TrimSpace(*in.Name)
+		if trimmed == "" {
+			return nil, domain.ErrInvalidAccountInput
+		}
+		current.Name = trimmed
+	}
+	if in.IsActive != nil {
+		current.IsActive = *in.IsActive
+	}
+	return uc.repo.UpdateAccount(ctx, *current)
 }
 
 // DeactivateAccount soft-deactivates an account (OWNER only).
@@ -126,9 +309,18 @@ func (uc *LedgerUseCase) GetFundSummary(ctx context.Context, asOf *time.Time) ([
 	return uc.repo.GetFundSummary(ctx, asOf)
 }
 
-// RecordIncome records a simple income transaction as a balanced POSTED double-entry journal.
+// RecordIncome records a simple income transaction as a balanced POSTED (or DRAFT) double-entry journal.
 func (uc *LedgerUseCase) RecordIncome(ctx context.Context, in RecordIncomeInput) (*entity.JournalEntry, error) {
-	tenantID, userID, err := uc.requireWriterRole(ctx)
+	var (
+		tenantID uuid.UUID
+		userID   uuid.UUID
+		err      error
+	)
+	if in.SaveAsDraft {
+		tenantID, userID, err = uc.requireDraftWriterRole(ctx)
+	} else {
+		tenantID, userID, err = uc.requireWriterRole(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +356,14 @@ func (uc *LedgerUseCase) RecordIncome(ctx context.Context, in RecordIncomeInput)
 	if srcType == "" {
 		srcType = entity.SourceManual
 	}
-	now := time.Now().UTC()
+	status := entity.StatusPosted
+	var postedAt *time.Time
+	if in.SaveAsDraft {
+		status = entity.StatusDraft
+	} else {
+		now := time.Now().UTC()
+		postedAt = &now
+	}
 	entry := entity.JournalEntry{
 		ID:              entryID,
 		TenantID:        tenantID,
@@ -174,28 +373,40 @@ func (uc *LedgerUseCase) RecordIncome(ctx context.Context, in RecordIncomeInput)
 		Description:     strings.TrimSpace(in.Description),
 		SourceType:      srcType,
 		SourceID:        in.SourceID,
-		Status:          entity.StatusPosted,
+		Status:          status,
 		ReceiptURL:      in.ReceiptURL,
 		CreatedBy:       userID,
-		PostedAt:        &now,
+		PostedAt:        postedAt,
 		Lines:           lines,
 	}
 
-	payload, err := marshalJournalPostedPayload(entry)
-	if err != nil {
-		return nil, err
+	params := port.CreateJournalParams{
+		Entry: entry,
+	}
+	if status == entity.StatusPosted {
+		payload, err := marshalJournalPostedPayload(entry)
+		if err != nil {
+			return nil, err
+		}
+		params.OutboxEventType = EventJournalPosted
+		params.OutboxPayload = payload
 	}
 
-	return uc.repo.CreateJournal(ctx, port.CreateJournalParams{
-		Entry:           entry,
-		OutboxEventType: EventJournalPosted,
-		OutboxPayload:   payload,
-	})
+	return uc.repo.CreateJournal(ctx, params)
 }
 
-// RecordExpense records an expense transaction, enforcing approval_threshold and restricted fund balance.
+// RecordExpense records an expense transaction, enforcing approval_threshold and restricted fund balance (or saves as DRAFT).
 func (uc *LedgerUseCase) RecordExpense(ctx context.Context, in RecordExpenseInput) (*entity.JournalEntry, error) {
-	tenantID, userID, err := uc.requireWriterRole(ctx)
+	var (
+		tenantID uuid.UUID
+		userID   uuid.UUID
+		err      error
+	)
+	if in.SaveAsDraft {
+		tenantID, userID, err = uc.requireDraftWriterRole(ctx)
+	} else {
+		tenantID, userID, err = uc.requireWriterRole(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -228,20 +439,24 @@ func (uc *LedgerUseCase) RecordExpense(ctx context.Context, in RecordExpenseInpu
 		return nil, err
 	}
 
-	threshold := int64(1_000_000)
-	if uc.tenantClient != nil {
-		t, err := uc.tenantClient.GetApprovalThreshold(ctx, tenantID)
-		if err != nil {
-			return nil, fmt.Errorf("fetch tenant approval_threshold: %w", err)
-		}
-		threshold = t
-	}
-
-	status := service.DetermineExpenseStatus(in.Amount, threshold)
+	var status entity.JournalStatus
 	var postedAt *time.Time
-	if status == entity.StatusPosted {
-		now := time.Now().UTC()
-		postedAt = &now
+	if in.SaveAsDraft {
+		status = entity.StatusDraft
+	} else {
+		threshold := int64(1_000_000)
+		if uc.tenantClient != nil {
+			t, err := uc.tenantClient.GetApprovalThreshold(ctx, tenantID)
+			if err != nil {
+				return nil, fmt.Errorf("fetch tenant approval_threshold: %w", err)
+			}
+			threshold = t
+		}
+		status = service.DetermineExpenseStatus(in.Amount, threshold)
+		if status == entity.StatusPosted {
+			now := time.Now().UTC()
+			postedAt = &now
+		}
 	}
 
 	entry := entity.JournalEntry{
@@ -262,7 +477,7 @@ func (uc *LedgerUseCase) RecordExpense(ctx context.Context, in RecordExpenseInpu
 	params := port.CreateJournalParams{
 		Entry: entry,
 	}
-	if fund.RestrictionType == entity.RestrictionRestricted {
+	if !in.SaveAsDraft && fund.RestrictionType == entity.RestrictionRestricted {
 		fid := fund.ID
 		params.CheckRestrictedFundID = &fid
 		params.RestrictedExpenseAmount = in.Amount
@@ -279,9 +494,18 @@ func (uc *LedgerUseCase) RecordExpense(ctx context.Context, in RecordExpenseInpu
 	return uc.repo.CreateJournal(ctx, params)
 }
 
-// RecordTransfer records an intra-fund transfer between two ASSET accounts.
+// RecordTransfer records an intra-fund transfer between two ASSET accounts (or saves as DRAFT).
 func (uc *LedgerUseCase) RecordTransfer(ctx context.Context, in RecordTransferInput) (*entity.JournalEntry, error) {
-	tenantID, userID, err := uc.requireWriterRole(ctx)
+	var (
+		tenantID uuid.UUID
+		userID   uuid.UUID
+		err      error
+	)
+	if in.SaveAsDraft {
+		tenantID, userID, err = uc.requireDraftWriterRole(ctx)
+	} else {
+		tenantID, userID, err = uc.requireWriterRole(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +537,14 @@ func (uc *LedgerUseCase) RecordTransfer(ctx context.Context, in RecordTransferIn
 		return nil, err
 	}
 
-	now := time.Now().UTC()
+	status := entity.StatusPosted
+	var postedAt *time.Time
+	if in.SaveAsDraft {
+		status = entity.StatusDraft
+	} else {
+		now := time.Now().UTC()
+		postedAt = &now
+	}
 	entry := entity.JournalEntry{
 		ID:              entryID,
 		TenantID:        tenantID,
@@ -322,22 +553,68 @@ func (uc *LedgerUseCase) RecordTransfer(ctx context.Context, in RecordTransferIn
 		TransactionDate: normalizeDate(in.TransactionDate),
 		Description:     strings.TrimSpace(in.Description),
 		SourceType:      entity.SourceManual,
-		Status:          entity.StatusPosted,
+		Status:          status,
 		CreatedBy:       userID,
-		PostedAt:        &now,
+		PostedAt:        postedAt,
 		Lines:           lines,
 	}
 
-	payload, err := marshalJournalPostedPayload(entry)
+	params := port.CreateJournalParams{
+		Entry: entry,
+	}
+	if status == entity.StatusPosted {
+		payload, err := marshalJournalPostedPayload(entry)
+		if err != nil {
+			return nil, err
+		}
+		params.OutboxEventType = EventJournalPosted
+		params.OutboxPayload = payload
+	}
+
+	return uc.repo.CreateJournal(ctx, params)
+}
+
+// SubmitDraftJournal transitions a DRAFT journal into POSTED or PENDING_APPROVAL (TREASURER & OWNER).
+func (uc *LedgerUseCase) SubmitDraftJournal(ctx context.Context, journalID uuid.UUID) (*entity.JournalEntry, error) {
+	tenantID, _, err := uc.requireWriterRole(ctx)
 	if err != nil {
 		return nil, err
 	}
+	entry, err := uc.repo.GetJournalByID(ctx, journalID)
+	if err != nil {
+		return nil, err
+	}
+	if entry.Status != entity.StatusDraft {
+		return nil, domain.ErrJournalNotDraft
+	}
 
-	return uc.repo.CreateJournal(ctx, port.CreateJournalParams{
-		Entry:           entry,
-		OutboxEventType: EventJournalPosted,
-		OutboxPayload:   payload,
-	})
+	var expenseAmount int64
+	for _, line := range entry.Lines {
+		if line.Debit > 0 {
+			acc, err := uc.repo.GetAccount(ctx, line.AccountID)
+			if err != nil {
+				return nil, err
+			}
+			if acc.AccountType == entity.AccountExpense {
+				expenseAmount += line.Debit
+			}
+		}
+	}
+
+	targetStatus := entity.StatusPosted
+	if expenseAmount > 0 {
+		threshold := int64(1_000_000)
+		if uc.tenantClient != nil {
+			t, err := uc.tenantClient.GetApprovalThreshold(ctx, tenantID)
+			if err != nil {
+				return nil, fmt.Errorf("fetch tenant approval_threshold: %w", err)
+			}
+			threshold = t
+		}
+		targetStatus = service.DetermineExpenseStatus(expenseAmount, threshold)
+	}
+
+	return uc.repo.SubmitDraftJournal(ctx, journalID, targetStatus, EventJournalPosted)
 }
 
 // ApproveJournal approves a PENDING_APPROVAL expense journal (OWNER only).
@@ -347,6 +624,19 @@ func (uc *LedgerUseCase) ApproveJournal(ctx context.Context, journalID uuid.UUID
 		return nil, err
 	}
 	return uc.repo.ApproveJournal(ctx, journalID, userID, EventJournalPosted)
+}
+
+// RejectJournal rejects a PENDING_APPROVAL journal with a mandatory reason (min 5 chars) (OWNER only).
+func (uc *LedgerUseCase) RejectJournal(ctx context.Context, in RejectJournalInput) (*entity.JournalEntry, error) {
+	_, userID, err := uc.requireOwnerRole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if len([]rune(reason)) < 5 {
+		return nil, domain.ErrInvalidRejectionReason
+	}
+	return uc.repo.RejectJournal(ctx, in.JournalID, userID, reason, EventJournalRejected)
 }
 
 // ReverseJournal creates an immutable reversal entry for an existing POSTED journal.
@@ -412,6 +702,102 @@ func (uc *LedgerUseCase) CloseFiscalPeriod(ctx context.Context, year, month int)
 		return nil, domain.ErrInvalidPeriod
 	}
 	return uc.repo.CloseFiscalPeriod(ctx, year, month, userID)
+}
+
+// ListClosedFiscalPeriods returns all CLOSED monthly fiscal periods for the current tenant.
+func (uc *LedgerUseCase) ListClosedFiscalPeriods(ctx context.Context) ([]entity.FiscalPeriod, error) {
+	if _, ok := tenantctx.TenantID(ctx); !ok {
+		return nil, domain.ErrMissingTenantID
+	}
+	return uc.repo.ListClosedFiscalPeriods(ctx)
+}
+
+// ListReconciliations returns imported bank mutation rows for the current tenant.
+func (uc *LedgerUseCase) ListReconciliations(ctx context.Context, status string) ([]entity.BankReconciliationItem, error) {
+	if _, ok := tenantctx.TenantID(ctx); !ok {
+		return nil, domain.ErrMissingTenantID
+	}
+	st := strings.ToUpper(strings.TrimSpace(status))
+	if st != "" && st != string(entity.ReconciliationUnmatched) && st != string(entity.ReconciliationMatched) {
+		return nil, domain.ErrInvalidReconciliation
+	}
+	return uc.repo.ListReconciliations(ctx, st)
+}
+
+// ImportReconciliations persists a batch of bank statement CSV mutation rows (OWNER or TREASURER).
+func (uc *LedgerUseCase) ImportReconciliations(ctx context.Context, in ImportReconciliationsInput) ([]entity.BankReconciliationItem, error) {
+	tenantID, userID, err := uc.requireWriterRole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.IdempotencyKey) == "" {
+		return nil, domain.ErrMissingIdempotency
+	}
+	if len(in.Rows) == 0 {
+		return nil, domain.ErrInvalidReconciliation
+	}
+	if in.AccountID != nil && *in.AccountID != uuid.Nil {
+		if _, err := uc.repo.GetAccount(ctx, *in.AccountID); err != nil {
+			return nil, err
+		}
+	}
+
+	batchID := uuid.Must(uuid.NewV7())
+	idemKey := strings.TrimSpace(in.IdempotencyKey)
+	items := make([]entity.BankReconciliationItem, 0, len(in.Rows))
+	for _, row := range in.Rows {
+		if row.Amount <= 0 {
+			return nil, domain.ErrInvalidAmount
+		}
+		dir := entity.ReconciliationDirection(strings.ToUpper(strings.TrimSpace(string(row.Direction))))
+		if dir != entity.ReconciliationInflow && dir != entity.ReconciliationOutflow {
+			return nil, domain.ErrInvalidReconciliation
+		}
+		desc := strings.TrimSpace(row.Description)
+		if desc == "" {
+			return nil, domain.ErrInvalidReconciliation
+		}
+		items = append(items, entity.BankReconciliationItem{
+			ID:              uuid.Must(uuid.NewV7()),
+			TenantID:        tenantID,
+			BatchID:         batchID,
+			IdempotencyKey:  &idemKey,
+			AccountID:       in.AccountID,
+			TransactionDate: normalizeDate(row.TransactionDate),
+			Description:     desc,
+			Amount:          row.Amount,
+			Direction:       dir,
+			ReferenceNo:     strings.TrimSpace(row.ReferenceNo),
+			Status:          entity.ReconciliationUnmatched,
+			CreatedBy:       userID,
+		})
+	}
+	return uc.repo.ImportReconciliations(ctx, idemKey, items)
+}
+
+// MatchReconciliation manually links a bank mutation row to a POSTED journal entry (OWNER or TREASURER).
+func (uc *LedgerUseCase) MatchReconciliation(ctx context.Context, reconciliationID, journalID uuid.UUID) (*entity.BankReconciliationItem, error) {
+	_, userID, err := uc.requireWriterRole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if reconciliationID == uuid.Nil || journalID == uuid.Nil {
+		return nil, domain.ErrInvalidReconciliation
+	}
+	return uc.repo.MatchReconciliation(ctx, reconciliationID, journalID, userID)
+}
+
+// AutoMatchReconciliations automatically matches unmatched bank mutations against POSTED journals (OWNER or TREASURER).
+func (uc *LedgerUseCase) AutoMatchReconciliations(ctx context.Context) (*entity.AutoMatchResult, error) {
+	_, userID, err := uc.requireWriterRole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return uc.repo.AutoMatchReconciliations(ctx, userID)
+}
+
+func (uc *LedgerUseCase) requireDraftWriterRole(ctx context.Context) (uuid.UUID, uuid.UUID, error) {
+	return uc.requireRoles(ctx, "OWNER", "TREASURER", "STAFF")
 }
 
 func (uc *LedgerUseCase) requireWriterRole(ctx context.Context) (uuid.UUID, uuid.UUID, error) {

@@ -55,8 +55,15 @@ type DonationRepository interface {
 	// CreateDonation idempotently inserts a PENDING donation (returns existing if idempotency_key matches).
 	CreateDonation(ctx context.Context, d entity.Donation) (*entity.Donation, error)
 
+	// GetDonationByID returns a single donation (RLS-enforced) with optional campaign title for receipt generation.
+	GetDonationByID(ctx context.Context, donationID uuid.UUID) (*entity.Donation, string, error)
+
 	// ProcessPaymentWebhook atomically logs payment_webhook_logs (ON CONFLICT DO NOTHING),
 	// locks donations FOR UPDATE, updates status & campaigns.collected_amount, and writes
 	// `masjidfin.donation.paid` into outbox_events when transitioning to PAID.
 	ProcessPaymentWebhook(ctx context.Context, params ProcessWebhookParams) (ProcessWebhookResult, error)
+
+	// Recurring donation pledges (RLS-enforced).
+	ListPledges(ctx context.Context, status string) ([]entity.DonationPledge, error)
+	CreatePledge(ctx context.Context, p entity.DonationPledge) (*entity.DonationPledge, error)
 }

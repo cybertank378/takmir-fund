@@ -41,11 +41,13 @@ func main() {
 	defer pool.Close()
 
 	authMW, err := middleware.NewTakmirAuth(middleware.TakmirAuthConfig{
-		BaseURL:    cfg.TakmirAuthAPIURL,
-		CookieName: cfg.SessionCookieName,
-		Cache:      middleware.NewMemorySessionCache(),
-		CacheTTL:   30 * time.Second,
-		Logger:     log,
+		BaseURL:           cfg.TakmirAuthAPIURL,
+		CookieName:        cfg.SessionCookieName,
+		Cache:             middleware.NewMemorySessionCache(),
+		CacheTTL:          30 * time.Second,
+		Logger:            log,
+		DemoModeEnabled:   cfg.DemoModeEnabled,
+		DemoSessionSecret: cfg.DemoSessionSecret,
 	})
 	if err != nil {
 		log.Error("failed to init auth middleware", slog.String("error", err.Error()))

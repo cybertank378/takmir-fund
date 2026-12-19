@@ -30,20 +30,71 @@ func (f *fakeTenantClient) VerifyMembership(_ context.Context, _, userID uuid.UU
 }
 
 type fakeLedgerRepo struct {
-	funds    map[uuid.UUID]entity.Fund
-	accounts map[uuid.UUID]entity.Account
-	journals map[uuid.UUID]entity.JournalEntry
-	lastCall port.CreateJournalParams
-	seeded   bool
+	funds           map[uuid.UUID]entity.Fund
+	accounts        map[uuid.UUID]entity.Account
+	journals        map[uuid.UUID]entity.JournalEntry
+	closedPeriods   []entity.FiscalPeriod
+	reconciliations map[uuid.UUID]entity.BankReconciliationItem
+	lastCall        port.CreateJournalParams
+	lastOutboxEvent string
+	seeded          bool
 }
 
 func (r *fakeLedgerRepo) SeedDefaultISAK35(_ context.Context, _ []entity.DefaultFundSeed, _ []entity.DefaultAccountSeed) error {
 	r.seeded = true
 	return nil
 }
-func (r *fakeLedgerRepo) ListFunds(_ context.Context) ([]entity.Fund, error)          { return nil, nil }
-func (r *fakeLedgerRepo) ListAccounts(_ context.Context) ([]entity.Account, error)    { return nil, nil }
-func (r *fakeLedgerRepo) DeactivateAccount(_ context.Context, _ uuid.UUID) error      { return nil }
+func (r *fakeLedgerRepo) ListFunds(_ context.Context) ([]entity.Fund, error) {
+	out := make([]entity.Fund, 0, len(r.funds))
+	for _, f := range r.funds {
+		out = append(out, f)
+	}
+	return out, nil
+}
+func (r *fakeLedgerRepo) CreateFund(_ context.Context, f entity.Fund) (*entity.Fund, error) {
+	for _, existing := range r.funds {
+		if existing.Code == f.Code {
+			return nil, domain.ErrFundCodeExists
+		}
+	}
+	r.funds[f.ID] = f
+	cp := f
+	return &cp, nil
+}
+func (r *fakeLedgerRepo) UpdateFund(_ context.Context, f entity.Fund) (*entity.Fund, error) {
+	if _, ok := r.funds[f.ID]; !ok {
+		return nil, domain.ErrFundNotFound
+	}
+	r.funds[f.ID] = f
+	cp := f
+	return &cp, nil
+}
+func (r *fakeLedgerRepo) ListAccounts(_ context.Context) ([]entity.Account, error) {
+	out := make([]entity.Account, 0, len(r.accounts))
+	for _, a := range r.accounts {
+		out = append(out, a)
+	}
+	return out, nil
+}
+func (r *fakeLedgerRepo) CreateAccount(_ context.Context, a entity.Account) (*entity.Account, error) {
+	for _, existing := range r.accounts {
+		if existing.Code == a.Code {
+			return nil, domain.ErrAccountCodeExists
+		}
+	}
+	r.accounts[a.ID] = a
+	cp := a
+	return &cp, nil
+}
+func (r *fakeLedgerRepo) UpdateAccount(_ context.Context, a entity.Account) (*entity.Account, error) {
+	if _, ok := r.accounts[a.ID]; !ok {
+		return nil, domain.ErrAccountNotFound
+	}
+	r.accounts[a.ID] = a
+	cp := a
+	return &cp, nil
+}
+func (r *fakeLedgerRepo) DeactivateAccount(_ context.Context, _ uuid.UUID) error { return nil }
 func (r *fakeLedgerRepo) ListJournals(_ context.Context, _, _ int) ([]entity.JournalEntry, error) {
 	return nil, nil
 }
@@ -77,13 +128,48 @@ func (r *fakeLedgerRepo) CreateJournal(_ context.Context, params port.CreateJour
 	cp := params.Entry
 	return &cp, nil
 }
-func (r *fakeLedgerRepo) ApproveJournal(_ context.Context, journalID, approverID uuid.UUID, _ string) (*entity.JournalEntry, error) {
+func (r *fakeLedgerRepo) SubmitDraftJournal(_ context.Context, journalID uuid.UUID, targetStatus entity.JournalStatus, outboxEventType string) (*entity.JournalEntry, error) {
+	j, ok := r.journals[journalID]
+	if !ok {
+		return nil, domain.ErrJournalNotFound
+	}
+	if j.Status != entity.StatusDraft {
+		return nil, domain.ErrJournalNotDraft
+	}
+	j.Status = targetStatus
+	if targetStatus == entity.StatusPosted {
+		now := time.Now().UTC()
+		j.PostedAt = &now
+		r.lastOutboxEvent = outboxEventType
+	}
+	r.journals[journalID] = j
+	return &j, nil
+}
+func (r *fakeLedgerRepo) ApproveJournal(_ context.Context, journalID, approverID uuid.UUID, outboxEventType string) (*entity.JournalEntry, error) {
 	j, ok := r.journals[journalID]
 	if !ok {
 		return nil, domain.ErrJournalNotFound
 	}
 	j.Status = entity.StatusPosted
 	j.ApprovedBy = &approverID
+	r.lastOutboxEvent = outboxEventType
+	r.journals[journalID] = j
+	return &j, nil
+}
+func (r *fakeLedgerRepo) RejectJournal(_ context.Context, journalID, rejectorID uuid.UUID, reason, outboxEventType string) (*entity.JournalEntry, error) {
+	j, ok := r.journals[journalID]
+	if !ok {
+		return nil, domain.ErrJournalNotFound
+	}
+	if j.Status != entity.StatusPendingApproval {
+		return nil, domain.ErrJournalNotPending
+	}
+	now := time.Now().UTC()
+	j.Status = entity.StatusRejected
+	j.RejectedBy = &rejectorID
+	j.RejectedAt = &now
+	j.RejectionReason = &reason
+	r.lastOutboxEvent = outboxEventType
 	r.journals[journalID] = j
 	return &j, nil
 }
@@ -92,7 +178,81 @@ func (r *fakeLedgerRepo) ReverseJournal(_ context.Context, _ uuid.UUID, rev enti
 	return &rev, nil
 }
 func (r *fakeLedgerRepo) CloseFiscalPeriod(_ context.Context, year, month int, closedBy uuid.UUID) (*entity.FiscalPeriod, error) {
-	return &entity.FiscalPeriod{Year: year, Month: month, Status: entity.PeriodClosed, ClosedBy: &closedBy}, nil
+	now := time.Now().UTC()
+	fp := entity.FiscalPeriod{
+		ID:       uuid.Must(uuid.NewV7()),
+		Year:     year,
+		Month:    month,
+		Status:   entity.PeriodClosed,
+		ClosedBy: &closedBy,
+		ClosedAt: &now,
+	}
+	r.closedPeriods = append(r.closedPeriods, fp)
+	return &fp, nil
+}
+func (r *fakeLedgerRepo) ListClosedFiscalPeriods(_ context.Context) ([]entity.FiscalPeriod, error) {
+	return r.closedPeriods, nil
+}
+func (r *fakeLedgerRepo) ListReconciliations(_ context.Context, status string) ([]entity.BankReconciliationItem, error) {
+	var out []entity.BankReconciliationItem
+	for _, it := range r.reconciliations {
+		if status == "" || string(it.Status) == status {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+func (r *fakeLedgerRepo) ImportReconciliations(_ context.Context, _ string, items []entity.BankReconciliationItem) ([]entity.BankReconciliationItem, error) {
+	if r.reconciliations == nil {
+		r.reconciliations = make(map[uuid.UUID]entity.BankReconciliationItem)
+	}
+	for _, it := range items {
+		r.reconciliations[it.ID] = it
+	}
+	return items, nil
+}
+func (r *fakeLedgerRepo) MatchReconciliation(_ context.Context, recID, journalID, matchedBy uuid.UUID) (*entity.BankReconciliationItem, error) {
+	it, ok := r.reconciliations[recID]
+	if !ok {
+		return nil, domain.ErrReconciliationNotFound
+	}
+	now := time.Now().UTC()
+	it.Status = entity.ReconciliationMatched
+	it.MatchedJournalID = &journalID
+	it.MatchedBy = &matchedBy
+	it.MatchedAt = &now
+	r.reconciliations[recID] = it
+	return &it, nil
+}
+func (r *fakeLedgerRepo) AutoMatchReconciliations(_ context.Context, matchedBy uuid.UUID) (*entity.AutoMatchResult, error) {
+	res := &entity.AutoMatchResult{MatchedItems: []entity.BankReconciliationItem{}}
+	for id, it := range r.reconciliations {
+		if it.Status != entity.ReconciliationUnmatched {
+			continue
+		}
+		for _, j := range r.journals {
+			if j.Status != entity.StatusPosted {
+				continue
+			}
+			var totalDebit int64
+			for _, l := range j.Lines {
+				totalDebit += l.Debit
+			}
+			if totalDebit == it.Amount {
+				now := time.Now().UTC()
+				jid := j.ID
+				it.Status = entity.ReconciliationMatched
+				it.MatchedJournalID = &jid
+				it.MatchedBy = &matchedBy
+				it.MatchedAt = &now
+				r.reconciliations[id] = it
+				res.MatchedItems = append(res.MatchedItems, it)
+				break
+			}
+		}
+	}
+	res.MatchedCount = len(res.MatchedItems)
+	return res, nil
 }
 
 func TestLedgerUseCaseAllWorkflowsAndRBAC(t *testing.T) {
@@ -294,5 +454,160 @@ func TestLedgerUseCaseAllWorkflowsAndRBAC(t *testing.T) {
 	}
 	if fp, err := uc.CloseFiscalPeriod(ownerCtx, 2026, 12); err != nil || fp.Status != entity.PeriodClosed {
 		t.Fatalf("CloseFiscalPeriod = (%+v, %v)", fp, err)
+	}
+}
+
+func TestPhase7AFundsAccountsDraftRejectPeriodsAndReconciliation(t *testing.T) {
+	tenantID := uuid.Must(uuid.NewV7())
+	ownerID := uuid.Must(uuid.NewV7())
+	treasurerID := uuid.Must(uuid.NewV7())
+	staffID := uuid.Must(uuid.NewV7())
+
+	fundOPR := entity.Fund{ID: uuid.Must(uuid.NewV7()), TenantID: tenantID, Code: "OPR", Name: "Dana Operasional", RestrictionType: entity.RestrictionUnrestricted, IsSystem: true, IsActive: true}
+	cashAcc := entity.Account{ID: uuid.Must(uuid.NewV7()), TenantID: tenantID, Code: "1101", Name: "Kas Tunai", AccountType: entity.AccountAsset, NormalBalance: entity.NormalDebit, IsSystem: true, IsActive: true}
+	expAcc := entity.Account{ID: uuid.Must(uuid.NewV7()), TenantID: tenantID, Code: "5101", Name: "Beban Operasional", AccountType: entity.AccountExpense, NormalBalance: entity.NormalDebit, IsSystem: true, IsActive: true}
+
+	repo := &fakeLedgerRepo{
+		funds:           map[uuid.UUID]entity.Fund{fundOPR.ID: fundOPR},
+		accounts:        map[uuid.UUID]entity.Account{cashAcc.ID: cashAcc, expAcc.ID: expAcc},
+		journals:        make(map[uuid.UUID]entity.JournalEntry),
+		reconciliations: make(map[uuid.UUID]entity.BankReconciliationItem),
+	}
+	tc := &fakeTenantClient{
+		threshold: 1_000_000,
+		roles: map[uuid.UUID]string{
+			ownerID:     "OWNER",
+			treasurerID: "TREASURER",
+			staffID:     "STAFF",
+		},
+	}
+	uc := usecase.NewLedgerUseCase(repo, tc)
+
+	ownerCtx := tenantctx.WithUserID(tenantctx.WithTenantID(context.Background(), tenantID), ownerID)
+	treasurerCtx := tenantctx.WithUserID(tenantctx.WithTenantID(context.Background(), tenantID), treasurerID)
+	staffCtx := tenantctx.WithUserID(tenantctx.WithTenantID(context.Background(), tenantID), staffID)
+
+	// 1. CRUD Funds + protect default system fund
+	customFund, err := uc.CreateFund(treasurerCtx, usecase.CreateFundInput{
+		Code:            "qbn",
+		Name:            "Dana Qurban 1448H",
+		Description:     "Khusus hewan qurban",
+		RestrictionType: entity.RestrictionRestricted,
+	})
+	if err != nil || customFund.Code != "QBN" || customFund.IsSystem {
+		t.Fatalf("CreateFund = (%+v, %v)", customFund, err)
+	}
+	if _, err := uc.CreateFund(treasurerCtx, usecase.CreateFundInput{
+		Code:            "QBN",
+		Name:            "Duplicate",
+		RestrictionType: entity.RestrictionRestricted,
+	}); !errors.Is(err, domain.ErrFundCodeExists) {
+		t.Fatalf("expected ErrFundCodeExists, got %v", err)
+	}
+	inactive := false
+	if _, err := uc.UpdateFund(ownerCtx, usecase.UpdateFundInput{FundID: fundOPR.ID, IsActive: &inactive}); !errors.Is(err, domain.ErrCannotDeactivateSystemFund) {
+		t.Fatalf("expected ErrCannotDeactivateSystemFund for OPR, got %v", err)
+	}
+	updatedName := "Dana Qurban Updated"
+	updatedFund, err := uc.UpdateFund(ownerCtx, usecase.UpdateFundInput{FundID: customFund.ID, Name: &updatedName, IsActive: &inactive})
+	if err != nil || updatedFund.Name != updatedName || updatedFund.IsActive {
+		t.Fatalf("UpdateFund custom = (%+v, %v)", updatedFund, err)
+	}
+
+	// 2. CRUD Accounts (create + soft deactivate without hard delete)
+	customAcc, err := uc.CreateAccount(treasurerCtx, usecase.CreateAccountInput{
+		Code:        "5102",
+		Name:        "Beban Kebersihan",
+		AccountType: entity.AccountExpense,
+	})
+	if err != nil || customAcc.NormalBalance != entity.NormalDebit || !customAcc.IsActive {
+		t.Fatalf("CreateAccount = (%+v, %v)", customAcc, err)
+	}
+	accName := "Beban Kebersihan & Marbot"
+	updatedAcc, err := uc.UpdateAccount(ownerCtx, usecase.UpdateAccountInput{AccountID: customAcc.ID, Name: &accName, IsActive: &inactive})
+	if err != nil || updatedAcc.Name != accName || updatedAcc.IsActive {
+		t.Fatalf("UpdateAccount = (%+v, %v)", updatedAcc, err)
+	}
+
+	// 3. Draft & SubmitDraftJournal (STAFF creates DRAFT -> TREASURER submits)
+	draftSmall, err := uc.RecordExpense(staffCtx, usecase.RecordExpenseInput{
+		IdempotencyKey:   "draft-small",
+		TransactionDate:  time.Now(),
+		FundID:           fundOPR.ID,
+		ExpenseAccountID: expAcc.ID,
+		CashAccountID:    cashAcc.ID,
+		Amount:           300_000,
+		Description:      "Beli alat kebersihan",
+		SaveAsDraft:      true,
+	})
+	if err != nil || draftSmall.Status != entity.StatusDraft {
+		t.Fatalf("STAFF RecordExpense SaveAsDraft = (%+v, %v)", draftSmall, err)
+	}
+	if _, err := uc.SubmitDraftJournal(staffCtx, draftSmall.ID); !errors.Is(err, domain.ErrForbiddenRole) {
+		t.Fatalf("expected ErrForbiddenRole when STAFF submits draft, got %v", err)
+	}
+	submittedSmall, err := uc.SubmitDraftJournal(treasurerCtx, draftSmall.ID)
+	if err != nil || submittedSmall.Status != entity.StatusPosted {
+		t.Fatalf("SubmitDraftJournal <= threshold = (%+v, %v)", submittedSmall, err)
+	}
+
+	draftBig, err := uc.RecordExpense(staffCtx, usecase.RecordExpenseInput{
+		IdempotencyKey:   "draft-big",
+		TransactionDate:  time.Now(),
+		FundID:           fundOPR.ID,
+		ExpenseAccountID: expAcc.ID,
+		CashAccountID:    cashAcc.ID,
+		Amount:           2_500_000,
+		Description:      "Renovasi tempat wudhu",
+		SaveAsDraft:      true,
+	})
+	if err != nil || draftBig.Status != entity.StatusDraft {
+		t.Fatalf("STAFF RecordExpense big draft = (%+v, %v)", draftBig, err)
+	}
+	submittedBig, err := uc.SubmitDraftJournal(treasurerCtx, draftBig.ID)
+	if err != nil || submittedBig.Status != entity.StatusPendingApproval {
+		t.Fatalf("SubmitDraftJournal > threshold = (%+v, %v)", submittedBig, err)
+	}
+
+	// 4. RejectJournal (OWNER only, reason >= 5 chars, outbox event)
+	if _, err := uc.RejectJournal(treasurerCtx, usecase.RejectJournalInput{JournalID: submittedBig.ID, Reason: "Kwitansi belum ada"}); !errors.Is(err, domain.ErrForbiddenRole) {
+		t.Fatalf("expected ErrForbiddenRole when TREASURER rejects, got %v", err)
+	}
+	if _, err := uc.RejectJournal(ownerCtx, usecase.RejectJournalInput{JournalID: submittedBig.ID, Reason: "no"}); !errors.Is(err, domain.ErrInvalidRejectionReason) {
+		t.Fatalf("expected ErrInvalidRejectionReason for short reason, got %v", err)
+	}
+	rejected, err := uc.RejectJournal(ownerCtx, usecase.RejectJournalInput{JournalID: submittedBig.ID, Reason: "Kwitansi fisik belum dilampirkan"})
+	if err != nil || rejected.Status != entity.StatusRejected || rejected.RejectedBy == nil || *rejected.RejectedBy != ownerID || repo.lastOutboxEvent != usecase.EventJournalRejected {
+		t.Fatalf("RejectJournal = (%+v, %v), lastOutbox=%q", rejected, err, repo.lastOutboxEvent)
+	}
+
+	// 5. ListClosedPeriods
+	if _, err := uc.CloseFiscalPeriod(ownerCtx, 2026, 11); err != nil {
+		t.Fatalf("CloseFiscalPeriod: %v", err)
+	}
+	periods, err := uc.ListClosedFiscalPeriods(ownerCtx)
+	if err != nil || len(periods) != 1 || periods[0].Year != 2026 || periods[0].Month != 11 || periods[0].ClosedBy == nil || periods[0].ClosedAt == nil {
+		t.Fatalf("ListClosedFiscalPeriods = (%+v, %v)", periods, err)
+	}
+
+	// 6. Bank Reconciliation (import + auto-match)
+	imported, err := uc.ImportReconciliations(treasurerCtx, usecase.ImportReconciliationsInput{
+		IdempotencyKey: "csv-batch-1",
+		Rows: []usecase.ReconciliationRowInput{
+			{
+				TransactionDate: time.Now(),
+				Description:     "Mutasi bayar alat kebersihan",
+				Amount:          300_000,
+				Direction:       entity.ReconciliationOutflow,
+				ReferenceNo:     "REF-001",
+			},
+		},
+	})
+	if err != nil || len(imported) != 1 {
+		t.Fatalf("ImportReconciliations = (%+v, %v)", imported, err)
+	}
+	autoRes, err := uc.AutoMatchReconciliations(treasurerCtx)
+	if err != nil || autoRes.MatchedCount != 1 {
+		t.Fatalf("AutoMatchReconciliations = (%+v, %v)", autoRes, err)
 	}
 }

@@ -42,15 +42,19 @@ func main() {
 	defer func() { _ = resolver.Close() }()
 
 	authMW, err := middleware.NewTakmirAuth(middleware.TakmirAuthConfig{
-		BaseURL:  cfg.TakmirAuthAPIURL,
-		Cache:    middleware.NewMemorySessionCache(),
-		CacheTTL: 30 * time.Second,
-		Logger:   log,
+		BaseURL:           cfg.TakmirAuthAPIURL,
+		Cache:             middleware.NewMemorySessionCache(),
+		CacheTTL:          30 * time.Second,
+		Logger:            log,
+		DemoModeEnabled:   cfg.DemoModeEnabled,
+		DemoSessionSecret: cfg.DemoSessionSecret,
 	})
 	if err != nil {
 		log.Error("failed to initialize TakmirDigital auth middleware", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
+
+	dockerCtrl := gateway.NewDockerController(cfg.DockerSocketPath, cfg.DockerControlEnabled)
 
 	router, err := gateway.NewRouter(gateway.Options{
 		BaseDomain:         cfg.BaseDomain,
@@ -63,14 +67,15 @@ func main() {
 			Reporting:     cfg.ReportingHTTPURL,
 			AuditNotif:    cfg.AuditNotifHTTPURL,
 		},
-		RateLimiter:    rl,
-		SlugResolver:   resolver,
-		AuthMiddleware: authMW.Middleware,
+		RateLimiter:         rl,
+		SlugResolver:        resolver,
+		AuthMiddleware:      authMW.Middleware,
+		ContainerController: dockerCtrl,
 		ReadinessChecks: []telemetry.ReadinessCheck{
 			telemetry.TCPReadinessCheck("redis", cfg.RedisAddr),
 			telemetry.TCPReadinessCheck("tenant-iam-grpc", cfg.TenantIAMGRPCAddr),
 		},
-		Logger:         log,
+		Logger: log,
 	})
 	if err != nil {
 		log.Error("failed to build gateway router", slog.String("error", err.Error()))

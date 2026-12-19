@@ -10,8 +10,14 @@ import (
 	"github.com/masjidfin/backend/services/reporting-service/internal/domain/entity"
 )
 
+// DefaultReportHeader is the standard TakmirAmanah header/footer title for exported financial documents.
+const DefaultReportHeader = "TakmirAmanah — Laporan Keuangan Masjid & Musholla (Standar ISAK 35)"
+
 // ExportWeeklyExcel generates a multi-sheet .xlsx workbook (Ringkasan Dana + Transaksi).
 func ExportWeeklyExcel(mosqueTitle string, rep *entity.WeeklyFridayReport) ([]byte, error) {
+	if mosqueTitle == "" {
+		mosqueTitle = DefaultReportHeader
+	}
 	f := excelize.NewFile()
 	defer func() { _ = f.Close() }()
 
@@ -34,6 +40,8 @@ func ExportWeeklyExcel(mosqueTitle string, rep *entity.WeeklyFridayReport) ([]by
 		_ = f.SetCellValue(sheet1, fmt.Sprintf("E%d", row), fb.TotalOutflow)
 		_ = f.SetCellValue(sheet1, fmt.Sprintf("F%d", row), fb.Balance)
 	}
+	footerRow := len(rep.FundBalances) + 6
+	_ = f.SetCellValue(sheet1, fmt.Sprintf("A%d", footerRow), DefaultReportHeader)
 
 	sheet2 := "Rincian Transaksi"
 	_, _ = f.NewSheet(sheet2)
@@ -61,13 +69,21 @@ func ExportWeeklyExcel(mosqueTitle string, rep *entity.WeeklyFridayReport) ([]by
 
 // ExportWeeklyPDF generates a printable A4 PDF report for Mosque Friday announcements.
 func ExportWeeklyPDF(mosqueTitle string, rep *entity.WeeklyFridayReport) ([]byte, error) {
+	if mosqueTitle == "" {
+		mosqueTitle = DefaultReportHeader
+	}
 	pdf := fpdf.New("P", "mm", "A4", "")
+	pdf.SetFooterFunc(func() {
+		pdf.SetY(-15)
+		pdf.SetFont("Arial", "I", 8)
+		pdf.CellFormat(190, 10, "TakmirAmanah - Laporan Keuangan Masjid & Musholla (Standar ISAK 35)", "", 0, "C", false, 0, "")
+	})
 	pdf.AddPage()
 
-	pdf.SetFont("Arial", "B", 14)
+	pdf.SetFont("Arial", "B", 13)
 	pdf.CellFormat(190, 8, mosqueTitle, "", 1, "C", false, 0, "")
 	pdf.SetFont("Arial", "", 10)
-	pdf.CellFormat(190, 6, fmt.Sprintf("Laporan Keuangan Mingguan (ISAK 35) | Periode %s s/d %s", rep.StartDate, rep.EndDate), "", 1, "C", false, 0, "")
+	pdf.CellFormat(190, 6, fmt.Sprintf("TakmirAmanah - Laporan Keuangan Masjid & Musholla (Standar ISAK 35) | Periode %s s/d %s", rep.StartDate, rep.EndDate), "", 1, "C", false, 0, "")
 	pdf.Ln(4)
 
 	pdf.SetFont("Arial", "B", 10)

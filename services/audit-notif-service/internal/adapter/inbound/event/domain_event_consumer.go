@@ -104,7 +104,7 @@ func (c *DomainEventConsumer) HandleMessage(ctx context.Context, msg jetstream.M
 		notifID, reserved, err := c.repo.ReserveNotification(scopedCtx, tenantID, idemKey, "WHATSAPP", entity.MaskPhone(c.defaultWAPhone), subject)
 		if err == nil && reserved {
 			donorName, _ := raw["donor_name"].(string)
-			text := fmt.Sprintf("Assalamu'alaikum, donasi baru dari %s telah diterima dan tercatat otomatis di pembukuan masjid.", donorName)
+			text := fmt.Sprintf("Assalamu'alaikum, donasi baru dari %s telah diterima dan tercatat otomatis di pembukuan masjid.\n— TakmirAmanah", donorName)
 			if sendErr := c.wahaClient.SendText(scopedCtx, c.defaultWAPhone, text); sendErr != nil {
 				_ = c.repo.MarkNotificationFailed(scopedCtx, notifID, sendErr.Error())
 				c.log.Warn("waha notification failed", slog.String("error", sendErr.Error()))

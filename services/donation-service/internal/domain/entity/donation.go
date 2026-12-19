@@ -121,3 +121,70 @@ type Donation struct {
 	ExpiresAt       time.Time           `json:"expires_at"`
 	CreatedAt       time.Time           `json:"created_at"`
 }
+
+// DonationReceipt is the official digital receipt payload for a donor.
+type DonationReceipt struct {
+	ReceiptNumber    string              `json:"receipt_number"`
+	DonationID       uuid.UUID           `json:"donation_id"`
+	TenantID         uuid.UUID           `json:"tenant_id"`
+	CampaignID       *uuid.UUID          `json:"campaign_id,omitempty"`
+	CampaignTitle    string              `json:"campaign_title,omitempty"`
+	FundID           uuid.UUID           `json:"fund_id"`
+	DonorName        string              `json:"donor_name"`
+	IsAnonymous      bool                `json:"is_anonymous"`
+	Amount           int64               `json:"amount"`     // Rupiah integer (int64)
+	AdminFee         int64               `json:"admin_fee"`  // Rupiah integer (int64)
+	NetAmount        int64               `json:"net_amount"` // Rupiah integer (int64)
+	PaymentMethod    string              `json:"payment_method"`
+	PaymentProvider  PaymentProviderName `json:"payment_provider"`
+	Status           DonationStatus      `json:"status"`
+	PaidAt           *time.Time          `json:"paid_at,omitempty"`
+	IssuedAt         time.Time           `json:"issued_at"`
+	VerificationCode string              `json:"verification_code"`
+}
+
+type PledgeFrequency string
+
+const (
+	PledgeWeekly  PledgeFrequency = "WEEKLY"
+	PledgeMonthly PledgeFrequency = "MONTHLY"
+	PledgeYearly  PledgeFrequency = "YEARLY"
+)
+
+func (f PledgeFrequency) IsValid() bool {
+	switch f {
+	case PledgeWeekly, PledgeMonthly, PledgeYearly:
+		return true
+	default:
+		return false
+	}
+}
+
+type PledgeStatus string
+
+const (
+	PledgeActive    PledgeStatus = "ACTIVE"
+	PledgePaused    PledgeStatus = "PAUSED"
+	PledgeCompleted PledgeStatus = "COMPLETED"
+	PledgeCanceled  PledgeStatus = "CANCELED"
+)
+
+// DonationPledge represents a recurring donation commitment (weekly/monthly/yearly, int64 Rupiah).
+type DonationPledge struct {
+	ID             uuid.UUID       `json:"id"`
+	TenantID       uuid.UUID       `json:"tenant_id"`
+	FundID         uuid.UUID       `json:"fund_id"`
+	CampaignID     *uuid.UUID      `json:"campaign_id,omitempty"`
+	IdempotencyKey *string         `json:"idempotency_key,omitempty"`
+	DonorName      string          `json:"donor_name"`
+	DonorPhone     *string         `json:"-"` // PII: never serialize publicly
+	DonorEmail     *string         `json:"-"` // PII: never serialize publicly
+	Amount         int64           `json:"amount"` // Rupiah integer (int64)
+	Frequency      PledgeFrequency `json:"frequency"`
+	NextDueDate    time.Time       `json:"next_due_date"`
+	Status         PledgeStatus    `json:"status"`
+	Notes          string          `json:"notes,omitempty"`
+	CreatedBy      *uuid.UUID      `json:"created_by,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+}
