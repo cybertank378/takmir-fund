@@ -7,7 +7,7 @@
 #   - `docker-compose.dev.yml` (otomatis di-include via `include:`)
 # =============================================================================
 
-name: masjid-financial
+name: takmir-fund
 
 include:
   - path: ./docker-compose.dev.yml
@@ -73,7 +73,8 @@ services:
     labels:
       - 'traefik.enable=true'
       - 'traefik.docker.network=saas-network'
-      - 'traefik.http.routers.masjidfin-api.rule=Host(`api.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) || (HostRegexp(`^[a-z0-9-]+\\.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}$`) && !Host(`takmirdigital.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) && PathPrefix(`/api/v1/`))'
+      - 'traefik.http.routers.masjidfin-api.rule=Host(`api.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) || (HostRegexp(`^[a-z0-9-]+\\.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}$$`) && !Host(`www.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) && !Host(`takmirdigital.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) && !Host(`waha-takmir.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) && PathPrefix(`/api/v1/`))'
+      - 'traefik.http.routers.masjidfin-api.priority=50'
       - 'traefik.http.routers.masjidfin-api.entrypoints=web'
       - 'traefik.http.services.masjidfin-api.loadbalancer.server.port=2000'
     healthcheck:
@@ -302,6 +303,7 @@ services:
         condition: service_healthy
     networks:
       - saas-db-network
+      - saas-network
 
   tailscale:
     image: tailscale/tailscale:latest

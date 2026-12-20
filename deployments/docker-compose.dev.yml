@@ -5,7 +5,7 @@
 # dijalankan secara eksternal di network `saas-db-network`.
 # =============================================================================
 
-name: masjid-financial
+name: takmir-fund
 
 services:
   redis:
