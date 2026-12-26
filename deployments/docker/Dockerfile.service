@@ -9,12 +9,12 @@
 #     -t masjidfin/ledger-service-api:latest .
 # =============================================================================
 
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 ARG SERVICE
 ARG CMD=api
 
-RUN apk add --no-cache git ca-certificates tzdata
+RUN apk add --no-cache git make ca-certificates tzdata
 
 WORKDIR /src
 

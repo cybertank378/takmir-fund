@@ -5,8 +5,8 @@
 -include .env
 export
 
-COMPOSE_DEV  := docker compose --env-file .env -f deployments/docker-compose.dev.yml -p masjid-financial
-COMPOSE_SVC  := docker compose --env-file .env -f deployments/docker-compose.services.yml -p masjid-financial
+COMPOSE_DEV  := docker compose --env-file .env -f deployments/docker-compose.dev.yml -p takmir-fund
+COMPOSE_SVC  := docker compose --env-file .env -f deployments/docker-compose.services.yml -p takmir-fund
 SERVICES     := api-gateway tenant-iam-service ledger-service donation-service reporting-service audit-notif-service
 ALL_MODULES  := ./pkg/... $(foreach svc,$(SERVICES),./services/$(svc)/...) ./tests/security/...
 
@@ -32,8 +32,8 @@ help:
 	@echo "  make ts-logs                     - Lihat log container Tailscale"
 	@echo "  make init-db                     - Inisialisasi 5 DB, app_user (RLS), & pgbouncer.user_lookup di saas-postgres"
 	@echo "  make seed-demo                   - Seed data demo idempotent (2 tenant, 4 peran, 4 jurnal, 1 kampanye QRIS)"
-	@echo "  make migrate-up SERVICE=<name>   - Jalankan migrasi SQL UP untuk service tertentu"
-	@echo "  make migrate-down SERVICE=<name> - Rollback 1 langkah migrasi SQL untuk service tertentu"
+	@echo "  make migrate-up SERVICE=<name>   - Jalankan migrasi SQL UP untuk service tertentu (via Docker network)"
+	@echo "  make migrate-down SERVICE=<name> - Rollback 1 langkah migrasi SQL untuk service tertentu (via Docker network)"
 	@echo "  make migrate-all-up              - Jalankan migrasi SQL UP untuk seluruh service"
 	@echo "  make proto-gen                   - Generate kode gRPC & Protobuf via buf"
 	@echo "  make test                        - Jalankan seluruh unit test"
@@ -93,7 +93,7 @@ seed-demo:
 	docker exec -i saas-postgres psql -v ON_ERROR_STOP=1 -U $(or $(POSTGRES_ADMIN_USER),saas_admin) -d postgres < deployments/postgres/seed-demo.sql
 
 # -----------------------------------------------------------------------------
-# Database Migrations (golang-migrate)
+# Database Migrations (golang-migrate via saas-db-network)
 # -----------------------------------------------------------------------------
 migrate-up:
 	@if [ -z "$(SERVICE)" ]; then echo "Error: tentukan SERVICE=<service-name> (contoh: make migrate-up SERVICE=ledger-service)"; exit 1; fi
@@ -105,7 +105,8 @@ migrate-up:
 		audit-notif-service) DB_URL="$(AUDIT_MIGRATE_URL)" ;; \
 		*) echo "Unknown service: $(SERVICE)"; exit 1 ;; \
 	esac; \
-	migrate -path "services/$(SERVICE)/migrations" -database "$$DB_URL" up
+	docker run --rm --network saas-db-network -v "$(CURDIR)/services/$(SERVICE)/migrations:/migrations:ro" \
+		migrate/migrate -path=/migrations -database "$$DB_URL" up
 
 migrate-down:
 	@if [ -z "$(SERVICE)" ]; then echo "Error: tentukan SERVICE=<service-name>"; exit 1; fi
@@ -117,7 +118,8 @@ migrate-down:
 		audit-notif-service) DB_URL="$(AUDIT_MIGRATE_URL)" ;; \
 		*) echo "Unknown service: $(SERVICE)"; exit 1 ;; \
 	esac; \
-	migrate -path "services/$(SERVICE)/migrations" -database "$$DB_URL" down 1
+	docker run --rm --network saas-db-network -v "$(CURDIR)/services/$(SERVICE)/migrations:/migrations:ro" \
+		migrate/migrate -path=/migrations -database "$$DB_URL" down 1
 
 migrate-all-up:
 	@for svc in $(SERVICES); do \
@@ -185,13 +187,13 @@ docker-build-all:
 	@for svc in $(SERVICES); do \
 		if [ -d "services/$$svc/cmd/api" ]; then \
 			echo "==> Docker build $(IMAGE_REPO)/$$svc-api:$(IMAGE_TAG)..."; \
-			DOCKER_BUILDKIT=1 docker build -f deployments/docker/Dockerfile.service \
+			DOCKER_BUILDKIT=1 docker build -f deployments/Dockerfile.service \
 				--build-arg SERVICE=$$svc --build-arg CMD=api \
 				-t "$(IMAGE_REPO)/$$svc-api:$(IMAGE_TAG)" . || exit 1; \
 		fi; \
 		if [ -d "services/$$svc/cmd/worker" ]; then \
 			echo "==> Docker build $(IMAGE_REPO)/$$svc-worker:$(IMAGE_TAG)..."; \
-			DOCKER_BUILDKIT=1 docker build -f deployments/docker/Dockerfile.service \
+			DOCKER_BUILDKIT=1 docker build -f deployments/Dockerfile.service \
 				--build-arg SERVICE=$$svc --build-arg CMD=worker \
 				-t "$(IMAGE_REPO)/$$svc-worker:$(IMAGE_TAG)" . || exit 1; \
 		fi; \
