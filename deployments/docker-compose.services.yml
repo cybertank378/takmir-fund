@@ -298,7 +298,7 @@ services:
       - saas-db-network
       - dokploy-network
 
-  tailscale:
+  takmir-fund-tailscale:
     image: tailscale/tailscale:latest
     hostname: ${TS_HOSTNAME:-takmir-amanah-backend}
     restart: unless-stopped

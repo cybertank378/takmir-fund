@@ -78,13 +78,13 @@ svc-clean:
 	docker image prune -f
 
 ts-up:
-	$(COMPOSE_SVC) up -d --force-recreate tailscale
+	$(COMPOSE_SVC) up -d --force-recreate takmir-fund-tailscale
 
 ts-status:
-	$(COMPOSE_SVC) exec tailscale tailscale status
+	$(COMPOSE_SVC) exec takmir-fund-tailscale tailscale status
 
 ts-logs:
-	$(COMPOSE_SVC) logs -f --tail=100 tailscale
+	$(COMPOSE_SVC) logs -f --tail=100 takmir-fund-tailscale
 
 init-db:
 	docker exec -i saas-postgres psql -v ON_ERROR_STOP=1 -U $(or $(POSTGRES_ADMIN_USER),saas_admin) -d postgres < deployments/postgres/init-databases.sql
