@@ -1359,11 +1359,6 @@ paths:
           description: Peran finansial pengurus tersimpan
         "403":
           description: "Khusus role OWNER (`FORBIDDEN_ROLE`) atau kuota pengurus aktif paket terlampaui (`MEMBER_QUOTA_EXCEEDED`)"
-      security:
-        - TakmirSessionCookie: []
-      responses:
-        "200":
-          description: Tersimpan
 
   /api/v1/ledger/funds:
     get:
