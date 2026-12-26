@@ -1,32 +1,17 @@
 # =============================================================================
-# MasjidFin / TakmirFund - Local Development Infrastructure
+# MasjidFin / TakmirFund - Infrastructure (Production / Dokploy)
 # =============================================================================
-# PostgreSQL 16 (`saas-postgres`) & PgBouncer (`saas-pgbouncer` on 127.0.0.1:6432)
-# dijalankan secara eksternal di network `saas-db-network`.
+# PostgreSQL 16 (`saas-postgres`), PgBouncer (`saas-pgbouncer:5432`), dan
+# Redis 7 (`saas-redis:6379`) berjalan secara eksternal di `saas-db-network`.
 # =============================================================================
 
 name: takmir-fund
 
 services:
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:${REDIS_PORT:-6380}:6379"
-    volumes:
-      - redis_data:/data
-    networks:
-      saas-db-network:
-        aliases:
-          - masjidfin-redis
-    healthcheck:
-      test: [ "CMD", "redis-cli", "ping" ]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   nats:
     image: nats:2.10-alpine
+    container_name: takmir-nats
+    hostname: nats
     restart: unless-stopped
     command: [ "-js", "-m", "8222", "-sd", "/data" ]
     ports:
@@ -37,7 +22,9 @@ services:
     networks:
       saas-db-network:
         aliases:
+          - nats
           - masjidfin-nats
+      dokploy-network:
     healthcheck:
       test: [ "CMD", "wget", "--spider", "-q", "http://localhost:8222/healthz" ]
       interval: 5s
@@ -46,6 +33,8 @@ services:
 
   jaeger:
     image: jaegertracing/all-in-one:1.62.0
+    container_name: takmir-jaeger
+    hostname: jaeger
     restart: unless-stopped
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
@@ -57,9 +46,12 @@ services:
       saas-db-network:
         aliases:
           - masjidfin-jaeger
+      dokploy-network:
 
   prometheus:
     image: prom/prometheus:v2.55.1
+    container_name: takmir-prometheus
+    hostname: prometheus
     restart: unless-stopped
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
@@ -75,13 +67,16 @@ services:
       saas-db-network:
         aliases:
           - masjidfin-prometheus
+      dokploy-network:
 
 volumes:
-  redis_data:
   nats_data:
   prometheus_data:
 
 networks:
+  dokploy-network:
+    name: dokploy-network
+    external: true
   saas-db-network:
     name: saas-db-network
     external: true

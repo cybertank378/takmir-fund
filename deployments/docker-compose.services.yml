@@ -1,9 +1,9 @@
 # =============================================================================
-# MasjidFin / TakmirFund - Full Microservices Stack
+# MasjidFin / TakmirFund - Full Microservices Stack (Production / Dokploy)
 # =============================================================================
 # Terintegrasi dengan:
-#   - `saas-db-network` (External PostgreSQL + PgBouncer)
-#   - `saas-network`    (External Traefik + Cloudflared untuk api-gateway)
+#   - `saas-db-network` (External PostgreSQL + PgBouncer + saas-redis)
+#   - `dokploy-network` (External Traefik + Cloudflared untuk api-gateway)
 #   - `docker-compose.dev.yml` (otomatis di-include via `include:`)
 # =============================================================================
 
@@ -13,10 +13,10 @@ include:
   - path: ./docker-compose.dev.yml
 
 x-common-env: &common-env
-  APP_ENV: ${APP_ENV:-development}
+  APP_ENV: ${APP_ENV:-production}
   LOG_LEVEL: ${LOG_LEVEL:-info}
   NATS_URL: nats://masjidfin-nats:4222
-  REDIS_ADDR: masjidfin-redis:6379
+  REDIS_ADDR: saas-redis:6379
   REDIS_PASSWORD: ${REDIS_PASSWORD:-}
   TAKMIR_AUTH_API_URL: ${TAKMIR_AUTH_API_URL:-http://takmir-digital-app:4000}
   TAKMIR_SESSION_COOKIE_NAME: ${TAKMIR_SESSION_COOKIE_NAME:-takmir_session}
@@ -55,8 +55,6 @@ services:
       DOCKER_CONTROL_ENABLED: ${DOCKER_CONTROL_ENABLED:-true}
       DOCKER_SOCKET_PATH: ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}
     depends_on:
-      redis:
-        condition: service_healthy
       tenant-iam-api:
         condition: service_healthy
       ledger-api:
@@ -69,10 +67,10 @@ services:
         condition: service_healthy
     networks:
       - saas-db-network
-      - saas-network
+      - dokploy-network
     labels:
       - 'traefik.enable=true'
-      - 'traefik.docker.network=saas-network'
+      - 'traefik.docker.network=dokploy-network'
       - 'traefik.http.routers.masjidfin-api.rule=Host(`api.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) || (HostRegexp(`^[a-z0-9-]+\\.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}$$`) && !Host(`www.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) && !Host(`takmirdigital.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) && !Host(`waha-takmir.${GATEWAY_BASE_DOMAIN:-ltmnukotatangerang.com}`) && PathPrefix(`/api/v1/`))'
       - 'traefik.http.routers.masjidfin-api.priority=50'
       - 'traefik.http.routers.masjidfin-api.entrypoints=web'
@@ -99,8 +97,6 @@ services:
       TAKMIR_DIGITAL_PUBLIC_URL: ${TAKMIR_DIGITAL_PUBLIC_URL:-https://takmirdigital.ltmnukotatangerang.com}
       TAKMIR_USER_DB_URL: ${TAKMIR_USER_DB_URL:-}
     depends_on:
-      redis:
-        condition: service_healthy
       nats:
         condition: service_healthy
     networks:
@@ -234,9 +230,6 @@ services:
       KEMENAG_MYQURAN_API_URL: ${KEMENAG_MYQURAN_API_URL:-https://api.myquran.com/v3}
       KEMENAG_DEFAULT_WILAYAH_BPS: ${KEMENAG_DEFAULT_WILAYAH_BPS:-3671}
       KEMENAG_DEFAULT_CITY_ID: ${KEMENAG_DEFAULT_CITY_ID:-}
-    depends_on:
-      redis:
-        condition: service_healthy
     networks:
       - saas-db-network
     healthcheck:
@@ -303,7 +296,7 @@ services:
         condition: service_healthy
     networks:
       - saas-db-network
-      - saas-network
+      - dokploy-network
 
   tailscale:
     image: tailscale/tailscale:latest
@@ -322,15 +315,15 @@ services:
       - NET_ADMIN
       - SYS_MODULE
     networks:
-      - saas-network
+      - dokploy-network
       - saas-db-network
 
 volumes:
   tailscale_state:
 
 networks:
-  saas-network:
-    name: saas-network
+  dokploy-network:
+    name: dokploy-network
     external: true
   saas-db-network:
     name: saas-db-network
