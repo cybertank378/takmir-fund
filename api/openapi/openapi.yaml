@@ -1282,7 +1282,7 @@ paths:
           schema: { type: string, example: "keuangan.masjidalikhlas.or.id" }
       responses:
         "200":
-          description: Domain terverifikasi & aktif (`{ "verified": true, "tenant": PublicTenantIdentity }`)
+          description: "Domain terverifikasi & aktif (`{ verified: true, tenant: PublicTenantIdentity }`)"
         "400":
           description: Parameter `domain` kosong
         "404":
